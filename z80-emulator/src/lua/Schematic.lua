@@ -112,9 +112,17 @@ note(515, 150, "[16MHz]"); note(580, 231, "[4MHz]")
 part("K555IE2", "D12"); at("D12", 420, 180); tags("D12", "QC=CLK R9(1)=GND R9(2)=GND"); wire("_W12_1", "D12.R0(1)=D12.R0(2) D12.R0(2)=D12.QD"); wire("D12.B=D12.QA");
 
 part("K555IE2", "D27"); at("D27", 1300,  900); tags("D27", "R9(1)=GND R9(2)=GND A=CLK");wire("_W27_1", "D27.R0(1)=D27.R0(2) D27.R0(2)=D27.QD"); wire("D27.B=D27.QA");
-part("K555IE2", "D25"); at("D25", 1570,  942); tags("D25", "R9(1)=GND R9(2)=GND");      wire("_W25_1", "D25.R0(1)=D25.R0(2) D25.R0(2)=D25.QD"); wire("D25.B=D25.QA"); wire("D27.QC=D25.A");
-part("K555IE2", "D24"); at("D24", 1830,  984); tags("D24", "R9(1)=GND R9(2)=GND");      wire("_W24_1", "D24.R0(1)=D24.R0(2) D24.R0(2)=D24.QD"); wire("D24.B=D24.QA"); wire("D25.QC=D24.A");
-part("K155LN1", "D21a");at("D21a",2030, 1012); wire("_W21a_1","D24.QC=D21a.A");
+part("K555IE2", "D25"); at("D25", 1540,  942); tags("D25", "R9(1)=GND R9(2)=GND");      wire("_W25_1", "D25.R0(1)=D25.R0(2) D25.R0(2)=D25.QD"); wire("D25.B=D25.QA"); wire("D27.QC=D25.A");
+part("K555IE2", "D24"); at("D24", 1780,  984); tags("D24", "R9(1)=GND R9(2)=GND");      wire("_W24_1", "D24.R0(1)=D24.R0(2) D24.R0(2)=D24.QD"); wire("D24.B=D24.QA"); wire("D25.QC=D24.A");
+part("K155LN1", "D20e");at("D20e",2010,  960); wire("_W20e_1","D24.QC=D20e.A D24.QC=D23.ER D24.QC=SEG.E1");
+part("SEGMENT", "SEG"); at("SEG", 2180, 1005); wire("_WSEG_1","SEG.E2=D20e.Y D20e.Y=D22.ER"); tags("SEG", "A B C D E F G")
+
+part("K555IR23","D22"); at("D22", 2180, 1170); tags("D22", "D0..7 Q0=A Q1=B Q2=C Q3=D Q4=E Q5=F Q6=G")
+part("K555IR23","D23"); at("D23", 2180, 1370); tags("D23", "D0..7 Q0=A Q1=B Q2=C Q3=D Q4=E Q5=F Q6=G")
+
+part("K155LL1", "D21a");at("D21a",1935, 1170); tags("D21a","A=IO1 B=D7"); wire("_W21a", "D21a.Y=D22.C");
+part("K155LL1", "D21b");at("D21b",1935, 1370); tags("D21b","A=IO1");      wire("_W21b", "D21b.Y=D23.C");
+part("K155LN1", "D20d");at("D20d",1780, 1384); tags("D20d","A=D7");       wire("_W20d", "D20d.Y=D21b.B");
 
 -- TODO: Impl K555IR23
 
@@ -226,6 +234,18 @@ part("K155ID4",   "D14");at("D14",1050,774); wire("_W14_1", "D14.D=D14.E D14.D=D
 --==========================================================================
 note(2500, 20, "INTERRUPT LATCHES (74LS00 SR latches).  IEn = mask bit, ack = strobe that clears the request")
 
+part("K155LA3", "D33a"); at("D33a", 760, 980); wire("_W33a", "D33a.A=D33b.Y"); tags("D33a", "Y=/INT7")
+part("K155LA3", "D33b"); at("D33b", 760,1085); wire("_W33b", "D33b.A=D33a.Y"); tags("D33b", "Y=INT7")
+
+-- part("K155LA3", "D33d"); at("D33d", 760,1150); wire("_W33d", "D33d.B=D33c.Y"); tags("D33d", "Y=/INT6")
+-- part("K155LA3", "D33c"); at("D33c", 760,1240); wire("_W33c", "D33c.B=D33d.Y"); tags("D33c", "Y=INT6")
+
+-- part("K155LA3", "D34a"); at("D34a", 760, 980); wire("_W34a", "D34a.A=D34b.Y"); tags("D34a", "Y=/INT5")
+-- part("K155LA3", "D34b"); at("D34b", 760,1070); wire("_W34b", "D34b.A=D34a.Y"); tags("D34b", "Y=INT5")
+
+-- part("K155LA3", "D34d"); at("D34d", 760,1150); wire("_W34d", "D34d.B=D34c.Y"); tags("D34d", "Y=/INT4")
+-- part("K155LA3", "D34c"); at("D34c", 760,1240); wire("_W34c", "D34c.B=D34d.Y"); tags("D34c", "Y=INT4")
+
 -- -- interrupt_channel(n, x, y, { title = text, source = net, ack = net, inverted = true if the source is active-low })
 -- local function interrupt_channel(n, x, y, c)
 --   local sg, rg, lt = "SG" .. n, "RG" .. n, "L" .. n
@@ -262,7 +282,7 @@ note(2500, 20, "INTERRUPT LATCHES (74LS00 SR latches).  IEn = mask bit, ack = st
 -- 10. IE register D30 (OUT 0x50)  -  the interrupt MASK bits IE0..IE7
 --==========================================================================
 note(2500, 700, "IE REGISTER  (OUT 0x50)")
-part("NOR", "IEW=WR/IO5");  part("74HC377", "D30=IE (OUT 0x50)")
+part("NOR", "IEW=WR/IO5");  part("K555IR23", "D30=IE (OUT 0x50)")
 at("IEW", 2500, 740);  at("D30", 2800, 720)
 tags("IEW", "A=WR B=IO5"); wire("IE_CLK", "IEW.Y", "D30.CP")
 tags("D30", "E=GND D0..7 Q0..7=IE0..7")

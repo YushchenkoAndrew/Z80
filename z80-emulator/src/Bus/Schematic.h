@@ -2,6 +2,7 @@
 
 #include "src/Bus/Datasheet.h"
 #include "src/Bus/Library.h"
+#include "src/Bus/Router.h"
 #include "src/Defs.h"
 #include "src/Window/KeyEventListener.h"
 #include "src/Window/Menu.h"
@@ -38,12 +39,11 @@ namespace Bus {
 // Routing and parking are done here, not in Lua: C++ knows the symbol sizes, and wires follow a chip that is dragged.
 class Schematic : public Window::KeyEventListener, public Window::Window {
   struct Net;
-  struct Node { size_t chip, pin; };
-  struct Box { olc::vi2d a, b, tip; };                                              // the name's rectangle, and the tip of the pin it belongs to
+  struct Node { size_t component, pin; };
   struct Tag { olc::vi2d pos; int32_t w; olc::vi2d tip; };                          // top-left of the name, its width, the tip of its pin
   struct Route { std::string from, to; float dx = 0; };
-  struct Port { olc::vi2d pos; bool right; int32_t top, bottom; };   // free end of the stub, which way it points, the chip's top / bottom edge
-  struct Chip { std::string id; olc::vi2d pos; const Datasheet* datasheet; std::vector<const Net*> tags; };
+  using Port = Router::End;                                                         // free end of the stub, which way it points
+  struct Component { std::string id; olc::vi2d pos; const Datasheet* datasheet; std::vector<const Net*> tags; std::vector<char> wired; };   // wired: the pin is the end of a route (a tag on it is written on the wire)
 
   struct Net   {
     std::string name, id;
@@ -88,13 +88,13 @@ public:
   // Safe from any thread (the emulator thread can call it every clock); returns false if there is no wire with that id.
   // A wire with a level is drawn green (1) / red (0); hover or select it to see the 0 / 1 written next to it. Bind()/BindBit() are polled once per frame and win over a pushed level; Hit() shows a 1 on top of both.
   bool Set(const std::string& wire, bool level) { auto it = states.find(wire); if (it == states.end()) return false; it->second.store(level ? 1 : 0); return true; }
-  bool Clear(const std::string& wire) { auto it = states.find(wire); if (it == states.end()) return false; it->second.store(kUnset); return true; }
+  bool Clear(const std::string& wire) { auto it = states.find(wire); if (it == states.end()) return false; it->second.store(kLevelUnset); return true; }
 
   // a bus: SetBus("A", 0x1234, 16) sets A0..A15, one bit each (bits that are no wire on the sheet are skipped)
   void SetBus(const std::string& prefix, uint32_t value, int bits) { for (int i = 0; i < bits; i++) Set(prefix + std::to_string(i), (value >> i) & 1); }
 
   // -1 = not set, 0 = low, 1 = high (what Set() stored; not the Bind() result)
-  int State(const std::string& wire) const { auto it = states.find(wire); return it == states.end() ? kUnset : it->second.load(); }
+  int State(const std::string& wire) const { auto it = states.find(wire); return it == states.end() ? kLevelUnset : it->second.load(); }
 
   // one-clock pulses (IO8, KEYBOARD, ...) are far too short to see; Hit() keeps the wire lit for `frames` frames
   void Strobe(const std::string& net) { strobes.try_emplace(net).first->second.store(0); }   // UI thread, once, before the CPU runs
@@ -119,8 +119,8 @@ public:
       const Datasheet* ds = Library::Find(type);
       if (!ds) { Warn("unknown part type \"" + type + "\""); continue; }
 
-      Chip chip; chip.id = id; chip.datasheet = ds;
-      chip.tags.assign(ds->pins.size(), nullptr); 
+      Component chip; chip.id = id; chip.datasheet = ds;
+      chip.tags.assign(ds->pins.size(), nullptr); chip.wired.assign(ds->pins.size(), 0);
 
       if (x && y) chip.pos = { *x, *y };
       chips.push_back(std::move(chip));
@@ -200,8 +200,9 @@ public:
 
     netPins = std::move(newPins);
     // base = std::move(newBase); 
-    for (const auto& n : nets) for (const auto& key : n.tags) { const auto& r = nodes.at(key); chips[r.chip].tags[r.pin] = &n; }
-    for (const auto& [wire, pins] : netPins) states.try_emplace(wire).first->second.store(kUnset);   // (a reload must not run while another thread calls Set)
+    for (const auto& n : nets) for (const auto& key : n.tags) { const auto& r = nodes.at(key); chips[r.component].tags[r.pin] = &n; }
+    for (const auto& n : nets) for (const auto& r : n.routes) for (const auto* key : { &r.from, &r.to }) { const auto& at = nodes.at(*key); chips[at.component].wired[at.pin] = 1; }
+    for (const auto& [wire, pins] : netPins) states.try_emplace(wire).first->second.store(kLevelUnset);   // (a reload must not run while another thread calls Set)
     // hoverNet.clear(); hoverPart = -1; drag = -1; if (!netPins.count(selectedNet)) selectedNet.clear();
 
     return Resolve(), true;
@@ -239,8 +240,8 @@ public:
   // ---------------------------------------------------------------- frame
   void Preprocess() override {
     if (IsMouseOver()) {
-      if (const int wheel = GameEngine->GetMouseWheelH()) offset.x -= wheel / 120.f * kWheelPx;   // swipe right = view moves right
-      if (const int wheel = GameEngine->GetMouseWheel())  offset.y += wheel / 120.f * kWheelPx;
+      if (const int wheel = GameEngine->GetMouseWheelH()) offset.x -= wheel / 120.f * kWheelPanStep;   // swipe right = view moves right
+      if (const int wheel = GameEngine->GetMouseWheel())  offset.y += wheel / 120.f * kWheelPanStep;
     }
 
     menu->Preprocess();
@@ -250,7 +251,7 @@ public:
     menu->Process();
 
     values.clear();                                                               // sample every signal once per frame: pushed levels, then bound ones, then strobes
-    for (auto& [name, st] : states) if (const int v = st.load(); v != kUnset) values[name] = v;
+    for (auto& [name, st] : states) if (const int v = st.load(); v != kLevelUnset) values[name] = v;
     for (auto& [name, fn] : signals) values[name] = fn() ? 1 : 0;
     for (auto& [name, cnt] : strobes) { int v = cnt.load(); if (v > 0) { values[name] = 1; cnt.compare_exchange_strong(v, v - 1); } }
 
@@ -262,8 +263,8 @@ public:
     if (drag >= 0) {                                                              // moving a part (keeps working outside the window)
       if (GameEngine->GetMouse(0).bHeld) {
         const olc::vi2d want = Snap(world - grab);
-        if (want != chips[drag].pos) chips[drag].pos = want, Resolve();
-      } else drag = -1;
+        if (want != chips[drag].pos) chips[drag].pos = want, Resolve(drag);
+      } else drag = -1, Resolve();
     }
 
     if (IsMouseOver() && drag < 0) {
@@ -298,7 +299,7 @@ public:
   void Draw() override {
     const olc::vi2d lo = absolute + vOffset, hi = absolute + size - olc::vi2d(1, 1);
     const olc::vi2d view = olc::vi2d(Area());
-    const olc::vi2d scene(std::max(1, view.x), std::max(1, view.y - kStatusH));
+    const olc::vi2d scene(std::max(1, view.x), std::max(1, view.y - kStatusBarHeight));
 
     for (const auto chip : chips) {
       DrawSymbol(chip, chip.pos + offset, Color::GREY);
@@ -356,7 +357,7 @@ public:
     menu->Draw();
   }
 
-  void DrawSymbol(const Chip& chip, olc::vi2d absolute, olc::Pixel color = Color::GREY) {
+  void DrawSymbol(const Component& chip, olc::vi2d absolute, olc::Pixel color = Color::GREY) {
     const auto size = chip.datasheet->GetSize();
     auto pos = absolute - olc::vi2d(0, vStep.y);
  
@@ -401,6 +402,7 @@ public:
         const auto inverted = n->id.size() != n->name.size();
 
         GameEngine->DrawString(t.pos, n->id, Color(n));
+        if (chip.wired[i]) GameEngine->DrawLine(a.outer, a.outer + olc::vi2d(pin.side ? kTagLineLength : -kTagLineLength, 0), Color::GREY);   // the line goes on to the name
         if (!pulled && pin.inverted ^ inverted) GameEngine->DrawLine(olc::vi2d(t.pos.x, t.pos.y - 2), olc::vi2d(t.pos.x + t.w - 2, t.pos.y - 2), Color(n));
       }
     }
@@ -410,10 +412,10 @@ public:
   ::Window::StrokeAction Process(Int2Type<olc::Key::ESCAPE>) { return menu->Reset(), menu->Focus(false), nullptr; }
   ::Window::StrokeAction Process(Int2Type<olc::Key::SHIFT>, Int2Type<olc::Key::OEM_2>) { return menu->bEnabled = true, menu->Focus(true), nullptr; }
 
-  ::Window::StrokeAction Process(Int2Type<olc::Key::H>) { return menu->bEnabled ? nullptr : (offset.x += kPanStep, nullptr); }
-  ::Window::StrokeAction Process(Int2Type<olc::Key::L>) { return menu->bEnabled ? nullptr : (offset.x -= kPanStep, nullptr); }
-  ::Window::StrokeAction Process(Int2Type<olc::Key::K>) { return menu->bEnabled ? nullptr : (offset.y += kPanStep, nullptr); }
-  ::Window::StrokeAction Process(Int2Type<olc::Key::J>) { return menu->bEnabled ? nullptr : (offset.y -= kPanStep, nullptr); }
+  ::Window::StrokeAction Process(Int2Type<olc::Key::H>) { return menu->bEnabled ? nullptr : (offset.x += kKeyPanStep, nullptr); }
+  ::Window::StrokeAction Process(Int2Type<olc::Key::L>) { return menu->bEnabled ? nullptr : (offset.x -= kKeyPanStep, nullptr); }
+  ::Window::StrokeAction Process(Int2Type<olc::Key::K>) { return menu->bEnabled ? nullptr : (offset.y += kKeyPanStep, nullptr); }
+  ::Window::StrokeAction Process(Int2Type<olc::Key::J>) { return menu->bEnabled ? nullptr : (offset.y -= kKeyPanStep, nullptr); }
 
   const ::Window::StrokeT<>& GetCommands() const override { return Schematic::commands; }
 
@@ -434,20 +436,12 @@ private:
   static void Warn(const std::string& s) { std::fprintf(stderr, "schematic: %s\n", s.c_str()); }
   // static olc::vi2d I(olc::vi2d v) { return olc::vi2d((int)std::lround(v.x), (int)std::lround(v.y)); }
 
-  // do two straight segments (horizontal or vertical) run along each other for more than one point?
-  static bool Overlap(olc::vi2d a, olc::vi2d b, olc::vi2d c, olc::vi2d d) {
-    if (a.y == b.y && c.y == d.y && a.y == c.y) return std::min(std::max(a.x, b.x), std::max(c.x, d.x)) > std::max(std::min(a.x, b.x), std::min(c.x, d.x));
-    if (a.x == b.x && c.x == d.x && a.x == c.x) return std::min(std::max(a.y, b.y), std::max(c.y, d.y)) > std::max(std::min(a.y, b.y), std::min(c.y, d.y));
-    return false;
-  }
-
   // p lies on the segment a-b, but not at an end (the segments are horizontal or vertical)
   static bool Inside(olc::vi2d p, olc::vi2d a, olc::vi2d b) {
     return (a.y == b.y && p.y == a.y && std::min(a.x, b.x) < p.x && p.x < std::max(a.x, b.x))
         || (a.x == b.x && p.x == a.x && std::min(a.y, b.y) < p.y && p.y < std::max(a.y, b.y));
   }
 
-  static bool Facing(const Port& a, const Port& b) { return a.right != b.right && (a.right ? a.pos.x <= b.pos.x : b.pos.x <= a.pos.x); }
   static int Dir(olc::vi2d from, olc::vi2d to) { return to.x > from.x ? 2 : to.x < from.x ? 1 : to.y < from.y ? 4 : to.y > from.y ? 8 : 0; }
   static int Arms(olc::vi2d p, olc::vi2d a, olc::vi2d b) {                          // the ways the segment a-b leaves p (0 = p is not on it)
     if (p == a) return Dir(a, b);
@@ -455,115 +449,91 @@ private:
     return Inside(p, a, b) ? (Dir(a, b) | Dir(b, a)) : 0;
   }
 
-  static bool Hits(olc::vi2d p, olc::vi2d q, const Box& r) {                        // does the straight segment p-q touch the box?
-    return std::max(std::min(p.x, q.x), r.a.x) <= std::min(std::max(p.x, q.x), r.b.x)
-        && std::max(std::min(p.y, q.y), r.a.y) <= std::min(std::max(p.y, q.y), r.b.y);
-  }
-
-  Tag TagAt(const Chip& c, size_t i, olc::vi2d origin) const {                      // `origin` = where the chip is drawn
+  Tag TagAt(const Component& c, size_t i, olc::vi2d origin) const {                      // `origin` = where the chip is drawn
     const auto& pin = c.datasheet->pins[i];
     const auto an = c.datasheet->AnchorOf(pin, origin);
     const olc::vi2d outer(an.outer), inner(an.inner);
     const int32_t w = (int32_t)c.tags[i]->name.size() * vStep.x;
-    return { olc::vi2d(pin.side ? outer.x + 4 : outer.x - 4 - w, inner.y - 3), w, outer };
+    const int32_t off = c.wired[i] ? kTagLineLength : 0;                                      // a pin that is wired as well: its line goes on past the tip, with the name at the end
+    return { olc::vi2d(pin.side ? outer.x + off + 4 : outer.x - off - 4 - w, inner.y - 3), w, outer };
   }
 
   Port PinAt(const std::string& key) const {
     const Node& r = nodes.at(key);
-    const Chip& c = chips[r.chip];
+    const Component& c = chips[r.component];
     const auto& pin = c.datasheet->pins[r.pin];
-    return { olc::vi2d(c.datasheet->AnchorOf(pin, c.pos).outer), pin.side == Datasheet::RIGHT, c.pos.y, c.pos.y + (int32_t)c.datasheet->GetSize().y };
+    const bool right = pin.side == Datasheet::RIGHT, branch = c.tags[r.pin] && c.wired[r.pin];
+    olc::vi2d at(c.datasheet->AnchorOf(pin, c.pos).outer);
+    if (branch) at.x += right ? kTagJoinNearest : -kTagJoinNearest;                 // a pin with a name and a wire: the wire joins the line a little past the tip, or further out (the router picks)
+    return { at, right, branch, branch ? kTagJoinFarthest - kTagJoinNearest : 0 };
   }
 
-  // the path of one route; `shift` > 0 = try again, further out
-  std::vector<olc::vi2d> Path(const Port& a, const Port& b, float dx, int shift) const {
+  // a route drawn without a search: { dx = .. } from Lua gives the leg, and it is what is left when the search finds nothing
+  static std::vector<olc::vi2d> Manual(const Port& a, const Port& b, float dx) {
     std::vector<olc::vi2d> pts{ a.pos };
-    const int32_t push = shift * 6, ext = (int32_t)kLeg + push;
-    const bool facing = a.right != b.right && (a.right ? a.pos.x <= b.pos.x : b.pos.x <= a.pos.x);
-
-    if (a.right != b.right && !facing && dx == 0.f) {                               // not facing: round the chip(s)
-      const int32_t top = std::min(a.top, b.top) - 20 - push, bottom = std::max(a.bottom, b.bottom) + 20 + push;
-      const int32_t lane = (a.pos.y + b.pos.y) / 2 < (top + bottom) / 2 ? top : bottom;
-      const int32_t xa = a.pos.x + (a.right ? ext : -ext), xb = b.pos.x + (b.right ? ext : -ext);
-      pts.push_back({ xa, a.pos.y }); pts.push_back({ xa, lane }); pts.push_back({ xb, lane }); pts.push_back({ xb, b.pos.y });
-    } else if (a.pos.y != b.pos.y) {
-      int32_t leg;
-      if (a.right != b.right) {                                                     // facing: half way, nudged either side of the middle on a retry
-        const int32_t lo = std::min(a.pos.x, b.pos.x), hi = std::max(a.pos.x, b.pos.x);
-        leg = std::clamp((a.pos.x + b.pos.x) / 2 + (shift % 2 ? 1 : -1) * ((shift + 1) / 2) * 6, lo, hi);
-      } else {                                                                      // same side: "[" or, for close pins in line, just "|"
-        const int32_t out = (a.pos.x == b.pos.x && std::abs(a.pos.y - b.pos.y) <= 28 ? 0 : (int32_t)kLeg) + push;
-        leg = a.right ? std::max(a.pos.x, b.pos.x) + out : std::min(a.pos.x, b.pos.x) - out;
-      }
-      if (dx != 0.f) leg = a.pos.x + (int32_t)dx;
+    if (a.pos.y != b.pos.y) {
+      const int32_t leg = dx != 0.f ? a.pos.x + (int32_t)dx : (a.pos.x + b.pos.x) / 2;
       pts.push_back({ leg, a.pos.y }); pts.push_back({ leg, b.pos.y });
     }
     pts.push_back(b.pos);
-    pts.erase(std::unique(pts.begin(), pts.end()), pts.end());                      // a "|" would otherwise carry zero-length pieces
+    pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
     return pts;
   }
 
-  void Resolve() {
-    struct Seg { olc::vi2d a, b; size_t net; };
-    std::vector<Seg> placed;                                                        // every wire piece (and stub tip) placed so far, all nets
-
-    boxes.clear();                                                                  // the tag names: no wire may cross them
-    for (const auto& c : chips) for (size_t i = 0; i < c.tags.size(); i++) if (c.tags[i]) {
-      const Tag t = TagAt(c, i, c.pos);
-      boxes.push_back({ t.pos - olc::vi2d(2, 4), t.pos + olc::vi2d(t.w + 2, 10), t.tip });
+  void Resolve(int moving = -1) {                                                   // moving = the chip being dragged: only its nets are routed again until it is dropped
+    router.Reset();                                                                 // everything a wire has to keep clear of
+    for (const auto& c : chips) {
+      const olc::vi2d size(c.datasheet->GetSize());
+      const int32_t title = (int32_t)(c.datasheet->name.size() + c.id.size() + 3) * vStep.x;   // "NAME [ID]" is drawn above the chip
+      router.Solid({ c.pos, c.pos + size }, { 12, vStep.y }, 3, { 8, vStep.y }, { 11, vStep.y - 1 });   // the body, with three lanes round it: a text row (vStep.y) from it above and below, 12 px beside it; no wire nearer than that (leads and tips are further out than that)
+      router.Solid({ c.pos - olc::vi2d(0, 16), c.pos + olc::vi2d(title, -4) }, { 8, 8 }, 1, { 8, 8 }, { 4, 7 });   // the title; no wire nearer than 8 px
+      for (size_t i = 0; i < c.datasheet->pins.size(); i++) {
+        if (c.datasheet->pins[i].name == "_") continue;
+        const auto an = c.datasheet->AnchorOf(c.datasheet->pins[i], c.pos);
+        const bool right = c.datasheet->pins[i].side == Datasheet::RIGHT, branch = c.tags[i] && c.wired[i];
+        const olc::vi2d tip(an.outer);
+        router.Lead(tip, olc::vi2d(an.inner), vStep.y - 1);                         // a wire goes straight on for a text row before it may turn
+        if (c.tags[i]) {                                                            // the name of a tag
+          const Tag t = TagAt(c, i, c.pos);
+          if (!branch) router.Solid({ t.pos - olc::vi2d(2, 4), t.pos + olc::vi2d(t.w + 2, 10) }, 4, 1);
+          else {                                                                    // the line goes on past the tip: a wire may join it between kTagJoinNearest and kTagJoinFarthest, the rest of it and the name are solid
+            router.Branch(tip, right, kTagJoinNearest, kTagJoinFarthest);
+            const int32_t from = tip.x + (right ? kTagJoinFarthest + 1 : -kTagJoinFarthest - 1);
+            if (right) router.Solid({ olc::vi2d(from, tip.y - 7), olc::vi2d(t.pos.x + t.w + 2, tip.y + 7) }, 4, 1);
+            else router.Solid({ olc::vi2d(t.pos.x - 2, tip.y - 7), olc::vi2d(from, tip.y + 7) }, 4, 1);
+          }
+        }
+      }
     }
+    router.Done();
 
-    for (size_t ni = 0; ni < nets.size(); ni++) {
-      Net& n = nets[ni];
-      n.lines.clear(); n.dots.clear(); n.label = { 0, 0 };
+    const auto touches = [&](const Net& n) {
+      if (moving < 0) return true;
+      for (const auto& key : n.pins) if ((int)nodes.at(key).component == moving) return true;
+      return false;
+    };
+    if (moving >= 0) for (const auto& n : nets) if (!touches(n)) router.Place(n.lines);   // the others keep their wires
 
-      const auto clash = [&](const std::vector<olc::vi2d>& p, const Port& a, const Port& b) {   // on another net's wire, or across a tag name?
-        for (size_t i = 1; i < p.size(); i++) {
-          for (const auto& s : placed) if (s.net != ni && Overlap(p[i - 1], p[i], s.a, s.b)) return true;
-          for (const auto& t : boxes) if (t.tip != a.pos && t.tip != b.pos && Hits(p[i - 1], p[i], t)) return true;   // the names at its own two pins are skipped
-        }
-        return false;
-      };
+    struct Seg { olc::vi2d a, b; };
+    for (auto& n : nets) {
+      if (!touches(n)) continue;
+      n.dots.clear(); n.label = { 0, 0 };
+      n.lines.assign(n.routes.size(), {});
 
-      // first pass: one path per route, pushed further out while it clashes; if nothing is clean the first path is kept
-      std::vector<std::pair<Port, Port>> ends;                                      // the two ports of each route, parallel to n.lines
-      for (const auto& r : n.routes) {
-        const Port a = PinAt(r.from), b = PinAt(r.to);
-        auto pts = Path(a, b, r.dx, 0);
-        if (r.dx == 0.f && clash(pts, a, b))
-          for (int shift = 1; shift < 12; shift++) if (auto t = Path(a, b, r.dx, shift); !clash(t, a, b)) { pts = std::move(t); break; }
-        ends.push_back({ a, b });
-        n.lines.push_back(std::move(pts));
-      }
+      std::vector<std::pair<Port, Port>> ends;
+      for (const auto& r : n.routes) ends.push_back({ PinAt(r.from), PinAt(r.to) });
 
-      // second pass: how far out does another route of this net leave this tip? (the tip itself if none)
-      const auto reach = [&](size_t self, const olc::vi2d& tip, bool right) {
-        int32_t x = tip.x;
-        for (size_t j = 0; j < n.lines.size(); j++) {
-          const auto& l = n.lines[j]; const auto& [pa, pb] = ends[j];
-          if (j == self || l.size() < 3 || (pa.right != pb.right && Facing(pa, pb))) continue;   // a straight or a Z wire does not stick out
-          if (l.front() == tip) x = right ? std::max(x, l[1].x) : std::min(x, l[1].x);
-          if (l.back() == tip)  x = right ? std::max(x, l[l.size() - 2].x) : std::min(x, l[l.size() - 2].x);
-        }
-        return x;
-      };
-      for (size_t i = 0; i < n.lines.size(); i++) {                                 // a "|" or "[" follows the wire that leaves its pins further out
+      // each route is searched with the others of its net in place, so it may join them; the second round lets the first routes see the later ones
+      std::vector<Router::Wall> mine;
+      for (int round = 0; round < (n.routes.size() > 1 ? 2 : 1); round++) for (size_t i = 0; i < n.routes.size(); i++) {
         const auto& [a, b] = ends[i];
-        if (a.right != b.right || a.pos.y == b.pos.y || n.routes[i].dx != 0.f) continue;
-        const int32_t own = n.lines[i].size() >= 3 ? n.lines[i][1].x : a.pos.x;
-        const int32_t want = a.right ? std::max({ own, reach(i, a.pos, true),  reach(i, b.pos, true)  })
-                                     : std::min({ own, reach(i, a.pos, false), reach(i, b.pos, false) });
-        if (want == own) continue;
-        auto moved = Path(a, b, (float)(want - a.pos.x), 0);
-        if (!clash(moved, a, b)) n.lines[i] = std::move(moved);
+        if (n.routes[i].dx != 0.f) { n.lines[i] = Manual(a, b, n.routes[i].dx); continue; }
+        mine.clear();
+        for (size_t j = 0; j < n.lines.size(); j++) if (j != i) for (size_t k = 1; k < n.lines[j].size(); k++) mine.push_back({ n.lines[j][k - 1], n.lines[j][k] });
+        if (auto pts = router.Find(a, b, mine); !pts.empty()) n.lines[i] = std::move(pts);
+        else if (n.lines[i].empty()) n.lines[i] = Manual(a, b, 0.f);
       }
-
-      const size_t first = placed.size();                                           // the net is final: now the next nets can see it
-      for (size_t i = 0; i < n.lines.size(); i++) {
-        const auto& l = n.lines[i];
-        for (size_t k = 1; k < l.size(); k++) placed.push_back({ l[k - 1], l[k], ni });
-        for (const Port* p : { &ends[i].first, &ends[i].second }) placed.push_back({ p->pos, p->pos + olc::vi2d(p->right ? -8 : 8, 0), ni });   // a stub is an arm of a junction too
-      }
+      router.Place(n.lines);                                                        // the net is final: the next nets keep clear of it
 
       int best = 0;                                                                 // the name goes above the longest horizontal piece of the net
       for (const auto& l : n.lines) for (size_t i = 1; i < l.size(); i++)
@@ -571,10 +541,23 @@ private:
           best = len, n.label = { (l[i].x + l[i - 1].x) / 2, l[i].y };
       if (n.name.front() == '_' || best < (int)n.name.size() * vStep.x + 16) n.label = { 0, 0 };   // auto name, or too short for the text
 
+      struct Join { olc::vi2d at; const Port* port; };                              // where each end of each route really is: a wire joins the line of a named pin wherever the router found best
+      std::vector<Join> joins;
+      for (size_t i = 0; i < n.lines.size(); i++) {
+        joins.push_back({ n.lines[i].front(), &ends[i].first });
+        joins.push_back({ n.lines[i].back(),  &ends[i].second });
+      }
+      for (const auto& j : joins) if (j.port->branch && std::find(n.dots.begin(), n.dots.end(), j.at) == n.dots.end()) n.dots.push_back(j.at);
       if (n.lines.size() < 2) continue;                                             // one route cannot branch
+      std::vector<Seg> segs;                                                        // the wires, and the stubs: a stub is an arm of a junction too
+      for (const auto& l : n.lines) for (size_t k = 1; k < l.size(); k++) segs.push_back({ l[k - 1], l[k] });
+      for (const auto& j : joins) {
+        segs.push_back({ j.at, j.at + olc::vi2d(j.port->right ? -8 : 8, 0) });
+        if (j.port->branch) segs.push_back({ j.at, j.at + olc::vi2d(j.port->right ? 8 : -8, 0) });   // the line goes on to the name
+      }
       for (const auto& l : n.lines) for (const auto& p : l) {                       // a vertex where 3 or more arms meet is a junction
         int mask = 0;
-        for (size_t k = first; k < placed.size(); k++) mask |= Arms(p, placed[k].a, placed[k].b);
+        for (const auto& s : segs) mask |= Arms(p, s.a, s.b);
         if (std::bitset<4>(mask).count() >= 3 && std::find(n.dots.begin(), n.dots.end(), p) == n.dots.end()) n.dots.push_back(p);
       }
     }
@@ -597,16 +580,20 @@ private:
 
   const olc::vi2d vStep = olc::vi2d(8, 14);
 
-  static constexpr float kPanStep = 48.f, kWheelPx = 30.f, kTagLen = 12.f, kLeg = 16.f;   // tag stub length / how far a leg sticks out beyond two pins that face the same way
-  static constexpr int kUnset = -1;
-  static constexpr int kStatusH = 12;                               // bottom 12 px belong to the status bar
+  static constexpr float   kKeyPanStep = 48.f;                      // H J K L: pixels the view moves per key press
+  static constexpr float   kWheelPanStep = 30.f;                    // pixels the view moves per notch of the mouse wheel
+  static constexpr int32_t kTagJoinNearest = 16;                    // a pin with a name and a wire: the wire may join the line this far past the pin's tip (the nearest) ...
+  static constexpr int32_t kTagLineLength = 54;                     // ... the line goes on to here, where the name starts ...
+  static constexpr int32_t kTagJoinFarthest = kTagLineLength - 8;   // ... and the wire may join it anywhere up to here (the router picks the point that makes the straightest wire)
+  static constexpr int     kLevelUnset = -1;                        // a wire that has no level pushed with Set()
+  static constexpr int     kStatusBarHeight = 12;                   // bottom 12 px belong to the status bar
   const olc::vi2d vOffset = olc::vi2d(2, 14);
 
   LuaScript lua;
 
   std::vector<Net>  nets;
-  std::vector<Chip> chips;
-  std::vector<Box>  boxes;
+  std::vector<Component> chips;
+  Router router;
   std::vector<Note> notes;
 
   std::map<std::string, std::set<std::string>> netPins;
