@@ -128,7 +128,7 @@ enum Events {
   MEMORY_GOTO_CALLBACK, PANEL_SELECT_CALLBACK,
   
   // CMD_UPDATE_CALLBACK, CMD_EXEC_CALLBACK,
-  BOARD_RESET, COMPILE_CALLBACK, PROGRAM_EXIT
+  BOARD_RESET, COMPILE_CALLBACK, BUILD_SCHEMATIC, PROGRAM_EXIT
 };
 
 struct LocationT { std::filesystem::path file; olc::vi2d pos; };
@@ -136,6 +136,10 @@ struct LocationT { std::filesystem::path file; olc::vi2d pos; };
 class PixelGameEngine : public olc::PixelGameEngine {
 public:
   PixelGameEngine(LuaScript lua): lua(std::move(lua)) {}
+
+  virtual void Sweep() = 0;
+  virtual void Wait(const std::string& name) = 0;
+  virtual void Execute(std::string name, std::function<void()> func) = 0;
 
   virtual void Event(Int2Type<NEW_DEBUG_MODE_CALLBACK>) = 0;
   virtual void Event(Int2Type<DETACH_DEBUG_MODE_CALLBACK>) = 0;
@@ -159,6 +163,7 @@ public:
   // virtual void Event(Int2Type<CMD_EXEC_CALLBACK>) = 0;
   // virtual void Event(Int2Type<CMD_UPDATE_CALLBACK>, std::string) = 0;
   virtual void Event(Int2Type<BOARD_RESET>) = 0;
+  virtual void Event(Int2Type<BUILD_SCHEMATIC>) = 0;
   virtual void Event(Int2Type<COMPILE_CALLBACK>, std::filesystem::path) = 0;
   virtual void Event(Int2Type<PROGRAM_EXIT>) = 0;
 

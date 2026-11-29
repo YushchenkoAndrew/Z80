@@ -125,16 +125,11 @@ public:
     .R("Q0>",   2).R("Q1>",   5).R("Q2>",   6).R("Q3>",   9)
     .R("Q4>",  12).R("Q5>",  15).R("Q6>",  16).R("Q7>",  19);
 
-  inline static const Bus::Datasheet SN74HC244 = Bus::Datasheet("74HC244")
-    .L("/1OE>").L("1A1>").L("1A2>").L("1A3>").L("1A4>").L("_")
-    .L("/2OE>").L("2A1>").L("2A2>").L("2A3>").L("2A4>")
-    .R("1Y1>") .R("1Y2>").R("1Y3>").R("1Y4>").R("_")
-    .R("2Y1>") .R("2Y2>").R("2Y3>").R("2Y4>");
+  inline static const Bus::Datasheet SN74HC244 = Bus::Datasheet("SN74HC244").LABEL("GT").W(13)
+    .L("/1OE>").L("/2OE>").L("_")
+    .L("1A1>", 2).L("1A2>", 4).L("1A3>", 6).L("1A4>", 8).L("2A1>", 11).L("2A2>", 13).L("2A3>", 15).L("2A4>", 17)
+    .R("1Y1>",18).R("1Y2>",16).R("1Y3>",14).R("1Y4>",12).R("2Y1>", 9).R("2Y2>", 7).R("2Y3>", 5).R("2Y4>", 3);
 
-  inline static const Bus::Datasheet K155LA6 = Bus::Datasheet("K155LA6")
-    .L("1A>") .L("1B>").L("1C>").L("1D>")
-    .L("2A>") .L("2B>").L("2C>").L("2D>")
-    .R("/1Y>").R("/2Y>");
 
   inline static const Bus::Datasheet K155LN1 = Bus::Datasheet("K155LN1").LABEL("   1").H(4).W(5)
     .L("A>").R("/Y>");
@@ -147,6 +142,9 @@ public:
 
   inline static const Bus::Datasheet K155LA3 = Bus::Datasheet("K155LA3").LABEL("   &").H(4).W(5)
     .L("A>").L("_").L("B>").R("/Y>");
+
+  inline static const Bus::Datasheet K155LA6 = Bus::Datasheet("K155LA6").LABEL("   &").H(5).W(5)
+    .L("A>").L("B>").L("C>").L("D>").R("/Y>");
 
   inline static const Bus::Datasheet SEGMENT = Bus::Datasheet("SEGMENT").W(13)
     .L("E1>",5).L("_").L("_").L("E2>",10)

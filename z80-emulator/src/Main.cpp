@@ -1,6 +1,7 @@
 #include "include/Typelist.h"
 #include "src/Bus/Cpu.h"
 #include "src/Registry.h"
+#include "src/Utils/Utils.h"
 #include "src/Window/Types/StrokeAction.h"
 #include <cstdint>
 #include <utility>
@@ -19,18 +20,17 @@
 
 class App : public PixelGameEngine {
 private:
-  struct OperationT {
-    std::string name = "";
-    std::atomic<bool> exec = false;
-    std::unique_ptr<std::thread> thread = nullptr;
-  };
+  struct Task { std::string name; std::atomic<bool> done = false; std::thread thread; };
 
 public:
   App(LuaScript lua): PixelGameEngine(std::move(lua)) { sAppName = "Z80 Emulator"; }
-  ~App() { if (op.thread != nullptr && op.thread->joinable()) op.thread->join(); Registry::Shutdown(); }
+  ~App() { for (auto& t : tasks) if (t.thread.joinable()) t.thread.join(); Registry::Shutdown(); }
 
   bool OnUserCreate() override {
-    Registry::Initialize(this, lua); Event(Int2Type<COMPILE_CALLBACK>(), "");
+    Registry::Initialize(this, lua);
+
+    Event(Int2Type<COMPILE_CALLBACK>(), "");
+    Event(Int2Type<BUILD_SCHEMATIC>());
 
     const size_t groups = lua.Length("PANELS");
     for (size_t i = 1; i <= groups; ++i) {
@@ -156,10 +156,11 @@ public:
     FillRect(pos - olc::vi2d(vStep.x / 2, 2), GetTextSize(name) + olc::vi2d(vStep.x, 2), color);
     DrawString(pos, name, Color::DARK_GREY);
 
-    if (!op.exec) return;
+    if (tasks.empty()) return;
 
-    pos.x = nWidth - op.name.size() * vStep.x; pos.y += vStep.y;
-    DrawString(pos, op.name, Color::DARK_GREY);
+    std::string text; for (const auto& t : tasks) if (!t.done) text += t.name;
+    pos.x = nWidth - text.size() * vStep.x; pos.y += vStep.y;
+    DrawString(pos, text, Color::DARK_GREY);
   }
 
   uint32_t GetMode() override { return Registry::Z80->GetMode(); }
@@ -182,6 +183,10 @@ public:
     Registry::Filesystem->Open(f); Registry::Editor->Open(f);
   }
 
+  void Event(Int2Type<BUILD_SCHEMATIC>) override {
+    Execute("Building... ", [] { Registry::Schematic->Load(); });
+  }
+
   void Event(Int2Type<COMPILE_CALLBACK>, std::filesystem::path file) override {
     auto src = file.empty() ? lua.GetOr("SOURCE", "") : file.string();
 
@@ -192,9 +197,7 @@ public:
     Registry::Filesystem->Reset(); Registry::Editor->Reset();
     for (auto f : Registry::Interpreter->files()) Event(Int2Type<EDITOR_OPEN_CALLBACK>(), f);
 
-    if (op.thread && op.thread->joinable()) op.thread->join();
-    op.exec = true; op.name = "Synchronizing... "; op.thread = std::make_unique<std::thread>([&]() { Registry::W27C512->Disassemble(); op.exec = false; });
-
+    Execute("Synchronizing... ", [] { Registry::W27C512->Disassemble(); });
     Registry::Z80->Reset();
   }
 
@@ -269,6 +272,29 @@ public:
     const auto size = panels[panel]->GetSize(); 
     panels[panel = index - 1]->Select({ olc::vi2d(0, 0), size });
     panels[panel]->Focus(true);
+  }
+
+  void Execute(std::string name, std::function<void()> func) override {
+    Wait(name);
+    tasks.emplace_back();
+    Task& task = tasks.back(); task.name = std::move(name);
+    task.thread = std::thread([&task, func = std::move(func)] { func(); task.done = true; });
+  }
+
+  void Wait(const std::string& name) override {
+    for (auto& t : tasks) {
+      if (t.name == name && t.thread.joinable()) t.thread.join();
+    }
+
+    Sweep();
+  }
+
+  void Sweep() override {                                        // call once per frame: join and drop what has finished
+    for (auto it = tasks.begin(); it != tasks.end();) {
+      if (!it->done && it->thread.joinable()) { ++it; continue; }
+      if (it->thread.joinable()) it->thread.join();
+      it = tasks.erase(it);
+    }
   }
 
   // void Event(Int2Type<CMD_UPDATE_CALLBACK>, std::string cmd) override {
@@ -411,7 +437,7 @@ private:
   Window::StrokeAction fnStrokeAction = nullptr;
   int32_t nStrokeIndex = 0;
 
-  OperationT op = {};
+  std::list<Task> tasks; 
   static inline const std::string keybindings = "Ctrl-Space ?    Open/Close list of key bindings";
 };
 

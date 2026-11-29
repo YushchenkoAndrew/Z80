@@ -1,5 +1,6 @@
 #pragma once
 
+#include "include/Typelist.h"
 #include "src/Bus/Datasheet.h"
 #include "src/Bus/Library.h"
 #include "src/Bus/Router.h"
@@ -17,6 +18,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -58,9 +60,6 @@ class Schematic : public Window::KeyEventListener, public Window::Window {
 
 public:
   Schematic(PixelGameEngine* engine, std::string id): Window::Base(engine), Window::Window(engine, std::move(id)), ::Window::KeyEventListener(engine) {
-    auto src = GameEngine->lua.GetOr("SCHEMATIC", "");
-    if (lua.DoFile(src)) Load();
-
     menu = std::make_unique<::Window::Menu>(
       engine,
       ::Window::MenuT::Init({
@@ -87,14 +86,14 @@ public:
   // push the level of a wire from C++:  Set("INT7", true)  ->  the wire turns green, false -> red, Clear() -> back to plain teal.
   // Safe from any thread (the emulator thread can call it every clock); returns false if there is no wire with that id.
   // A wire with a level is drawn green (1) / red (0); hover or select it to see the 0 / 1 written next to it. Bind()/BindBit() are polled once per frame and win over a pushed level; Hit() shows a 1 on top of both.
-  bool Set(const std::string& wire, bool level) { auto it = states.find(wire); if (it == states.end()) return false; it->second.store(level ? 1 : 0); return true; }
-  bool Clear(const std::string& wire) { auto it = states.find(wire); if (it == states.end()) return false; it->second.store(kLevelUnset); return true; }
+  bool Set(const std::string& wire, bool level) { if (!ready) return false; auto it = states.find(wire); if (it == states.end()) return false; it->second.store(level ? 1 : 0); return true; }
+  bool Clear(const std::string& wire) { if (!ready) return false; auto it = states.find(wire); if (it == states.end()) return false; it->second.store(kLevelUnset); return true; }
 
   // a bus: SetBus("A", 0x1234, 16) sets A0..A15, one bit each (bits that are no wire on the sheet are skipped)
   void SetBus(const std::string& prefix, uint32_t value, int bits) { for (int i = 0; i < bits; i++) Set(prefix + std::to_string(i), (value >> i) & 1); }
 
   // -1 = not set, 0 = low, 1 = high (what Set() stored; not the Bind() result)
-  int State(const std::string& wire) const { auto it = states.find(wire); return it == states.end() ? kLevelUnset : it->second.load(); }
+  int State(const std::string& wire) const { if (!ready) return kLevelUnset; auto it = states.find(wire); return it == states.end() ? kLevelUnset : it->second.load(); }
 
   // one-clock pulses (IO8, KEYBOARD, ...) are far too short to see; Hit() keeps the wire lit for `frames` frames
   void Strobe(const std::string& net) { strobes.try_emplace(net).first->second.store(0); }   // UI thread, once, before the CPU runs
@@ -102,9 +101,14 @@ public:
 
   // ---------------------------------------------------------------- loading
 
+  // Can run on another thread while the window is drawn: the scene is rebuilt with `scene` held, and Process() / Draw() leave it alone until it is done.
+  // (This object's Lua is only used here. Set() / State() / Clear() never wait for it: `states` is filled by the first Load(), before `ready` is set, and not changed after.)
   bool Load(const std::string& root = "SCHEMATIC") {
+    if (!lua.DoFile(GameEngine->lua.GetOr("SCHEMATIC", ""))) return false;
     if (lua.TypeOf(root) != "table") return false;
 
+    std::lock_guard<std::mutex> guard(mutex);
+    drag = -1; hoverPart = -1; hoverNet.clear(); selectedNet.clear();               // (they point into what is about to be replaced)
     chips.clear(); notes.clear(); nets.clear(); nodes.clear();
 
     // std::map<std::string, olc::vf2d> newBase;
@@ -202,7 +206,10 @@ public:
     // base = std::move(newBase); 
     for (const auto& n : nets) for (const auto& key : n.tags) { const auto& r = nodes.at(key); chips[r.component].tags[r.pin] = &n; }
     for (const auto& n : nets) for (const auto& r : n.routes) for (const auto* key : { &r.from, &r.to }) { const auto& at = nodes.at(*key); chips[at.component].wired[at.pin] = 1; }
-    for (const auto& [wire, pins] : netPins) states.try_emplace(wire).first->second.store(kLevelUnset);   // (a reload must not run while another thread calls Set)
+    if (!ready) {                                                                   // Set() may be called from the emulator thread at any moment: the map is only changed before it can see it
+      for (const auto& [wire, pins] : netPins) states.try_emplace(wire).first->second.store(kLevelUnset);
+      ready = true;                                                                 // (a wire that first appears in a later Load() has no level to set)
+    }
     // hoverNet.clear(); hoverPart = -1; drag = -1; if (!netPins.count(selectedNet)) selectedNet.clear();
 
     return Resolve(), true;
@@ -224,9 +231,19 @@ public:
     return out;
   }
 
-  void PrintLayout(bool all) { for (const auto& l : LayoutLines(all)) std::puts(l.c_str()); std::fflush(stdout); }
+  void PrintLayout(bool all) {
+    std::unique_lock<std::mutex> guard(mutex, std::try_to_lock);
+    if (!guard.owns_lock()) return;                                                 // still loading
+    for (const auto& l : LayoutLines(all)) std::puts(l.c_str());
+    std::fflush(stdout);
+  }
 
-  void ResetMoves() { for (auto& p : chips) if (auto b = base.find(p.id); b != base.end()) p.pos = b->second; Resolve(); }
+  void ResetMoves() {
+    std::unique_lock<std::mutex> guard(mutex, std::try_to_lock);
+    if (!guard.owns_lock()) return;
+    for (auto& p : chips) if (auto b = base.find(p.id); b != base.end()) p.pos = b->second;
+    Resolve();
+  }
 
   // ---------------------------------------------------------------- view
   // the view is only panned (pixels): drag, two-finger scroll (wheel), Shift + wheel for sideways, H J K L
@@ -240,15 +257,27 @@ public:
   // ---------------------------------------------------------------- frame
   void Preprocess() override {
     if (IsMouseOver()) {
-      if (const int wheel = GameEngine->GetMouseWheelH()) offset.x -= wheel / 120.f * kWheelPanStep;   // swipe right = view moves right
-      if (const int wheel = GameEngine->GetMouseWheel())  offset.y += wheel / 120.f * kWheelPanStep;
+      const int wheelH = GameEngine->GetMouseWheelH(), wheel = GameEngine->GetMouseWheel();
+      if (GameEngine->GetKey(olc::Key::SHIFT).bHeld) {                              // Shift + wheel: zoom out / in (some systems turn Shift + wheel into a sideways one, so take either)
+        if (const int step = wheel ? wheel : wheelH) {
+          const olc::vi2d mouse = GameEngine->GetMousePos(), under = ToWorld(mouse);   // the point of the sheet under the mouse stays under it
+          nZoom = std::clamp(nZoom - (int)std::lround(step / 120.f * kZoomStep), kZoomMin, kZoomMax);
+          offset = mouse - Origin() - ZoomOut(under);
+        }
+      } else {
+        if (wheelH) offset.x -= wheelH / 120.f * kWheelPanStep;                     // swipe right = view moves right
+        if (wheel)  offset.y += wheel / 120.f * kWheelPanStep;
+      }
     }
 
     menu->Preprocess();
   }
 
   void Process() override {
-    menu->Process();
+    menu->Process();                                                              // (its callbacks take `scene` themselves)
+
+    std::unique_lock<std::mutex> guard(mutex, std::try_to_lock);
+    if (!guard.owns_lock()) return;                                               // Load() is building the scene on another thread
 
     values.clear();                                                               // sample every signal once per frame: pushed levels, then bound ones, then strobes
     for (auto& [name, st] : states) if (const int v = st.load(); v != kLevelUnset) values[name] = v;
@@ -297,15 +326,18 @@ public:
   // The scene is drawn 1:1 into an off-screen sprite (olc has no scissor, so this is what clips the symbols to the window),
   // then the sprite is blitted into the window.
   void Draw() override {
+    std::unique_lock<std::mutex> guard(mutex, std::try_to_lock);
+    if (!guard.owns_lock()) return;
+
     const olc::vi2d lo = absolute + vOffset, hi = absolute + size - olc::vi2d(1, 1);
     const olc::vi2d view = olc::vi2d(Area());
     const olc::vi2d scene(std::max(1, view.x), std::max(1, view.y - kStatusBarHeight));
 
     for (const auto chip : chips) {
-      DrawSymbol(chip, chip.pos + offset, Color::GREY);
+      DrawSymbol(chip, Color::GREY);
     }
 
-    for (const auto& note : notes) GameEngine->DrawString(note.pos + offset, note.text, note.color);
+    for (const auto& note : notes) Text(ZoomOut(olc::vi2d(note.pos)) + offset, note.text, note.color);
 
     // nets: normal first, highlighted on top
     for (int pass = 0; pass < 2; pass++) for (const auto& n : nets) {
@@ -314,12 +346,12 @@ public:
       const olc::Pixel col = Color(&n);
       // const olc::Pixel col = Color::GREY;
 
-      for (const auto& l : n.lines) for (size_t i = 1; i < l.size(); i++) GameEngine->DrawLine(l[i - 1] + offset, l[i] + offset, col);
-      for (const auto& d : n.dots) GameEngine->FillCircle(d + offset, 2, col);
+      for (const auto& l : n.lines) for (size_t i = 1; i < l.size(); i++) GameEngine->DrawLine(ZoomOut(l[i - 1]) + offset, ZoomOut(l[i]) + offset, col);
+      for (const auto& d : n.dots) GameEngine->FillCircle(ZoomOut(d) + offset, std::max(1, ZoomOut(kDotRadius)), col);
 
       if (n.label.x || n.label.y) {
-        const int w = (int)n.name.size() * vStep.x;
-        GameEngine->DrawString(olc::vi2d(n.label.x - w / 2, n.label.y - 10) + offset, n.name, col);
+        const int w = ZoomOut((int)n.id.size() * vStep.x);
+        Text(ZoomOut(n.label) + offset + olc::vi2d(-w / 2, -ZoomOut(10)), n.name, col);
       }
     }
 
@@ -357,60 +389,69 @@ public:
     menu->Draw();
   }
 
-  void DrawSymbol(const Component& chip, olc::vi2d absolute, olc::Pixel color = Color::GREY) {
-    const auto size = chip.datasheet->GetSize();
-    auto pos = absolute - olc::vi2d(0, vStep.y);
+  void DrawSymbol(const Component& chip, olc::Pixel color = Color::GREY) {
+    const auto view = [&](olc::vi2d world) { return ZoomOut(world) + offset; };    // a point of the sheet -> where it is on the screen (distances between a text and its point are zoomed too)
+    const olc::vi2d size(chip.datasheet->GetSize());
+    const olc::vi2d absolute = view(chip.pos), corner = view(chip.pos + size);      // the chip on the screen: top-left and bottom-right
+    auto pos = absolute - olc::vi2d(0, ZoomOut(vStep.y));
  
-    GameEngine->DrawRect(absolute, size, color);
-    GameEngine->DrawString(pos, chip.datasheet->name, Color::WHITE);
+    GameEngine->DrawRect(absolute, corner - absolute, color);
+    Text(pos, chip.datasheet->name, Color::WHITE);
 
-    const int32_t w = (int32_t)chip.datasheet->label.size() * vStep.x;
-    GameEngine->DrawString(pos + olc::vi2d((size.x - w) / 2, vStep.y + 6), chip.datasheet->label, Color::DARK_GREY);
+    const int32_t w = ZoomOut((int32_t)chip.datasheet->label.size() * vStep.x);
+    Text(pos + olc::vi2d((corner.x - absolute.x - w) / 2, ZoomOut(vStep.y + 6)), chip.datasheet->label, Color::DARK_GREY);
 
-    pos.x += (chip.datasheet->name.size() + 1) * vStep.x;
-    GameEngine->DrawString(pos, "[" + chip.id + "]", Color::VERY_DARK_YELLOW);
+    pos.x += ZoomOut((int32_t)(chip.datasheet->name.size() + 1) * vStep.x);
+    Text(pos, "[" + chip.id + "]", Color::VERY_DARK_YELLOW);
 
 
     for (int32_t i = 0; i < chip.datasheet->pins.size(); ++i) {
       const auto& pin = chip.datasheet->pins[i];
       if (pin.name == "_") continue;
 
-      const auto a = chip.datasheet->AnchorOf(pin, absolute);
+      const auto a = chip.datasheet->AnchorOf(pin, chip.pos);                       // (on the sheet)
+      const olc::vi2d inner = view(olc::vi2d(a.inner)), outer = view(olc::vi2d(a.outer));
       const auto p = std::to_string(pin.pin);
 
-      const int32_t y = a.inner.y - 3;
-      const int32_t w = (int32_t)pin.name.size() * vStep.x;
-      const int32_t tx = pin.side ? absolute.x + size.x - w - 6 : absolute.x + 8;
-      const int32_t px = pin.side ? absolute.x + size.x + 4 : absolute.x - p.size() * vStep.x - 2;
+      const int32_t y = inner.y - ZoomOut(3);
+      const int32_t w = ZoomOut((int32_t)pin.name.size() * vStep.x);
+      const int32_t tx = pin.side ? corner.x - w - ZoomOut(6) : absolute.x + ZoomOut(8);
+      const int32_t px = pin.side ? corner.x + ZoomOut(4) : absolute.x - ZoomOut((int32_t)p.size() * vStep.x) - ZoomOut(2);
 
-      GameEngine->DrawString(olc::vi2d(tx, y), pin.name, olc::DARK_GREY);
-      if (pin.pin) GameEngine->DrawString(olc::vi2d(px, y - 7), p, olc::VERY_DARK_GREY);
-      if (pin.inverted) GameEngine->DrawLine(olc::vi2d(tx, y - 2), olc::vi2d(tx + w - 2, y - 2), olc::DARK_GREY);
+      Text(olc::vi2d(tx, y), pin.name, olc::DARK_GREY);
+      if (pin.pin) Text(olc::vi2d(px, y - ZoomOut(7)), p, olc::VERY_DARK_GREY);
+      if (pin.inverted) GameEngine->DrawLine(olc::vi2d(tx, y - ZoomOut(2)), olc::vi2d(tx + w - ZoomOut(2), y - ZoomOut(2)), olc::DARK_GREY);
 
-      const olc::vi2d start = pin.side ? a.inner : a.outer;
-      const olc::vi2d end   = pin.side ? a.outer : a.inner;
+      const olc::vi2d start = pin.side ? inner : outer;
+      const olc::vi2d end   = pin.side ? outer : inner;
  
       if (!pin.state) GameEngine->DrawLine(start, end, color);
-      if (pin.inverted) GameEngine->DrawCircle(a.inner + olc::vi2d(pin.side ? -1 : 1, 0), 3, color);
-      if (pin.state & Datasheet::State::INPUT)  GameEngine->DrawArrow(end, start, color);
-      if (pin.state & Datasheet::State::OUTPUT) GameEngine->DrawArrow(start, end, color);
+      const int32_t head = std::max(1, ZoomOut(kArrowHead));                        // the arrow head and the little circle of an inverted pin shrink with the sheet
+      if (pin.inverted) GameEngine->DrawCircle(inner + olc::vi2d(pin.side ? -ZoomOut(1) : ZoomOut(1), 0), std::max(1, ZoomOut(kInvertRadius)), color);
+      if (pin.state & Datasheet::State::INPUT)  GameEngine->DrawArrow(end, start, color, 0xFFFFFFFF, head);
+      if (pin.state & Datasheet::State::OUTPUT) GameEngine->DrawArrow(start, end, color, 0xFFFFFFFF, head);
 
 
       if (const Net* n = chip.tags[i]) {
-        const Tag t = TagAt(chip, i, absolute);
+        const Tag t = TagAt(chip, i, chip.pos);                                     // (on the sheet)
+        const int32_t tw = ZoomOut(t.w);
+        const olc::vi2d tp(pin.side ? view(t.pos).x : view(t.pos + olc::vi2d(t.w, 0)).x - tw, y);   // the name starts / ends where its place on the sheet starts / ends
         const auto pulled = n->id == VCC || n->id == GND;
         const auto inverted = n->id.size() != n->name.size();
 
-        GameEngine->DrawString(t.pos, n->id, Color(n));
-        if (chip.wired[i]) GameEngine->DrawLine(a.outer, a.outer + olc::vi2d(pin.side ? kTagLineLength : -kTagLineLength, 0), Color::GREY);   // the line goes on to the name
-        if (!pulled && pin.inverted ^ inverted) GameEngine->DrawLine(olc::vi2d(t.pos.x, t.pos.y - 2), olc::vi2d(t.pos.x + t.w - 2, t.pos.y - 2), Color(n));
+        Text(tp, n->id, Color(n));
+        if (chip.wired[i]) GameEngine->DrawLine(outer, view(a.outer + olc::vi2d(pin.side ? kTagLineLength : -kTagLineLength, 0)), Color::GREY);   // the line goes on to the name
+        if (!pulled && pin.inverted ^ inverted) GameEngine->DrawLine(olc::vi2d(tp.x, tp.y - ZoomOut(2)), olc::vi2d(tp.x + tw - ZoomOut(2), tp.y - ZoomOut(2)), Color(n));
       }
     }
   }
 
 public:
   ::Window::StrokeAction Process(Int2Type<olc::Key::ESCAPE>) { return menu->Reset(), menu->Focus(false), nullptr; }
+  ::Window::StrokeAction Process(Int2Type<olc::Key::EQUALS>) { nZoom = std::clamp(nZoom - kZoomStep, kZoomMin, kZoomMax); return nullptr; }
+  ::Window::StrokeAction Process(Int2Type<olc::Key::MINUS>)  { nZoom = std::clamp(nZoom + kZoomStep, kZoomMin, kZoomMax); return nullptr; }
   ::Window::StrokeAction Process(Int2Type<olc::Key::SHIFT>, Int2Type<olc::Key::OEM_2>) { return menu->bEnabled = true, menu->Focus(true), nullptr; }
+  ::Window::StrokeAction Process(Int2Type<olc::Key::CTRL>,  Int2Type<olc::Key::R>) { return GameEngine->Event(Int2Type<BUILD_SCHEMATIC>()), nullptr; }
 
   ::Window::StrokeAction Process(Int2Type<olc::Key::H>) { return menu->bEnabled ? nullptr : (offset.x += kKeyPanStep, nullptr); }
   ::Window::StrokeAction Process(Int2Type<olc::Key::L>) { return menu->bEnabled ? nullptr : (offset.x -= kKeyPanStep, nullptr); }
@@ -423,8 +464,14 @@ private:
   // ---------------------------------------------------------------- helpers
   olc::vi2d Area() const { return olc::vi2d(size - vOffset); }                    // drawable content area
   olc::vi2d Origin() const { return olc::vi2d(absolute + vOffset); }
-  olc::vi2d ToScreen(olc::vi2d w) const { return Origin() + w + offset; }
-  olc::vi2d ToWorld(olc::vi2d s) const { return s - Origin() - offset; }
+  olc::vi2d ZoomOut(olc::vi2d v) const { return v * kZoomMin / nZoom; }           // a point / size of the sheet as it is drawn at the current zoom (100% = as it is)
+  int32_t ZoomOut(int32_t v) const { return v * kZoomMin / nZoom; }               // the same for one number (a width, a distance)
+  void Text(olc::vi2d pos, const std::string& text, olc::Pixel color) {           // text as big as the zoom: the font has one size, so when zoomed out it is drawn as a decal, a smaller one
+    if (nZoom == kZoomMin) GameEngine->DrawString(pos, text, color);
+    else GameEngine->DrawStringDecal(olc::vf2d(pos), text, color, olc::vf2d(1.f, 1.f) * (float)kZoomMin / (float)nZoom);
+  }
+  olc::vi2d ToScreen(olc::vi2d w) const { return Origin() + ZoomOut(w) + offset; }
+  olc::vi2d ToWorld(olc::vi2d s) const { return (s - Origin() - offset) * nZoom / kZoomMin; }
   olc::vi2d Snap(olc::vi2d w) const { return snap > 0.f ? olc::vi2d(std::round(w.x / snap) * snap, std::round(w.y / snap) * snap) : w; }
   static std::string StripMarks(std::string s) {                                  // "<A", "A>", ">A", "/A", "<A>" -> "A"
     const auto mark = [](char c) { return c == '<' || c == '>' || c == '/'; };
@@ -453,7 +500,7 @@ private:
     const auto& pin = c.datasheet->pins[i];
     const auto an = c.datasheet->AnchorOf(pin, origin);
     const olc::vi2d outer(an.outer), inner(an.inner);
-    const int32_t w = (int32_t)c.tags[i]->name.size() * vStep.x;
+    const int32_t w = (int32_t)c.tags[i]->id.size() * vStep.x;
     const int32_t off = c.wired[i] ? kTagLineLength : 0;                                      // a pin that is wired as well: its line goes on past the tip, with the name at the end
     return { olc::vi2d(pin.side ? outer.x + off + 4 : outer.x - off - 4 - w, inner.y - 3), w, outer };
   }
@@ -539,7 +586,7 @@ private:
       for (const auto& l : n.lines) for (size_t i = 1; i < l.size(); i++)
         if (const int len = std::abs(l[i].x - l[i - 1].x); l[i].y == l[i - 1].y && len > best)
           best = len, n.label = { (l[i].x + l[i - 1].x) / 2, l[i].y };
-      if (n.name.front() == '_' || best < (int)n.name.size() * vStep.x + 16) n.label = { 0, 0 };   // auto name, or too short for the text
+      if (n.name.front() == '_' || best < (int)n.id.size() * vStep.x + 16) n.label = { 0, 0 };   // auto name, or too short for the text
 
       struct Join { olc::vi2d at; const Port* port; };                              // where each end of each route really is: a wire joins the line of a named pin wherever the router found best
       std::vector<Join> joins;
@@ -585,11 +632,15 @@ private:
   static constexpr int32_t kTagJoinNearest = 16;                    // a pin with a name and a wire: the wire may join the line this far past the pin's tip (the nearest) ...
   static constexpr int32_t kTagLineLength = 54;                     // ... the line goes on to here, where the name starts ...
   static constexpr int32_t kTagJoinFarthest = kTagLineLength - 8;   // ... and the wire may join it anywhere up to here (the router picks the point that makes the straightest wire)
-  static constexpr int     kLevelUnset = -1;                        // a wire that has no level pushed with Set()
-  static constexpr int     kStatusBarHeight = 12;                   // bottom 12 px belong to the status bar
+  static constexpr int32_t kArrowHead = 7, kInvertRadius = 3, kDotRadius = 2;   // pixels at 100%: the head of a pin's arrow (the default of DrawArrow), the circle of an inverted pin, a junction dot
+  static constexpr int32_t kLevelUnset = -1;                        // a wire that has no level pushed with Set()
+  static constexpr int32_t kStatusBarHeight = 12;                   // bottom 12 px belong to the status bar
+  static constexpr int32_t kZoomMin = 100, kZoomMax = 500, kZoomStep = 20;   // nZoom limits in percent (100 = 1:1, 500 = the sheet drawn five times smaller) / change per notch of the wheel
   const olc::vi2d vOffset = olc::vi2d(2, 14);
 
   LuaScript lua;
+  std::mutex mutex;                                                               // the only lock: chips, nets, notes, nodes, the router and what points into them (held by Load(), Process(), Draw() and the menu actions)
+  std::atomic<bool> ready = false;                                                // `states` is filled
 
   std::vector<Net>  nets;
   std::vector<Component> chips;
@@ -608,6 +659,7 @@ private:
   // std::unique_ptr<olc::Sprite> layer;                                             // the scene, drawn off-screen so that it is clipped to the window
   olc::vi2d offset = { 40, 40 }, prevMouse = { 0, 0 }, grab = { 0, 0 };   // where the scene is scrolled to, in pixels
   float snap = 4.f;
+  int nZoom = kZoomMin;                                                           // zoom out, in percent: kZoomMin .. kZoomMax (Shift + wheel)
   bool edit = true, tintWires = true; int drag = -1;
   std::string hoverNet, selectedNet; int hoverPart = -1;
 
@@ -620,8 +672,13 @@ inline const Window::StrokeT<> Schematic::commands = ::Window::StrokeT<>::Init({
   { Int2Type<olc::Key::K>(),      [](void* self, auto... keys) { return Self<Schematic>(self)->Process(keys...); } },
   { Int2Type<olc::Key::L>(),      [](void* self, auto... keys) { return Self<Schematic>(self)->Process(keys...); } },
   { Int2Type<olc::Key::ESCAPE>(), [](void* self, auto... keys) { return Self<Schematic>(self)->Process(keys...); } },
+  { Int2Type<olc::Key::EQUALS>(), [](void* self, auto... keys) { return Self<Schematic>(self)->Process(keys...); } },
+  { Int2Type<olc::Key::MINUS>(),  [](void* self, auto... keys) { return Self<Schematic>(self)->Process(keys...); } },
   { Int2Type<olc::Key::SHIFT>(), {
     { Int2Type<olc::Key::OEM_2>(), [](void* self, auto... keys) { return Self<Schematic>(self)->Process(keys...); } },
+  }},
+  { Int2Type<olc::Key::CTRL>(), {
+    { Int2Type<olc::Key::R>(), [](void* self, auto... keys) { return Self<Schematic>(self)->Process(keys...); } },
   }}
 });
 

@@ -109,22 +109,20 @@ note(295, 180, "[32MHz]")
 part("CLK", "X1"); at("X1", 245, 180); wire("_W1", "X1.OUT", "D12.A");
 
 note(515, 150, "[16MHz]"); note(580, 231, "[4MHz]")
-part("K555IE2", "D12"); at("D12", 420, 180); tags("D12", "QC=CLK R9(1)=GND R9(2)=GND"); wire("_W12_1", "D12.R0(1)=D12.R0(2) D12.R0(2)=D12.QD"); wire("D12.B=D12.QA");
+part("K555IE2", "D12"); at("D12",   420, 180); tags("D12", "QC=CLK R9(1)=GND R9(2)=GND"); wire("_W12_1", "D12.R0(1)=D12.R0(2) D12.R0(2)=D12.QD"); wire("D12.B=D12.QA");
 
-part("K555IE2", "D27"); at("D27", 1300,  900); tags("D27", "R9(1)=GND R9(2)=GND A=CLK");wire("_W27_1", "D27.R0(1)=D27.R0(2) D27.R0(2)=D27.QD"); wire("D27.B=D27.QA");
-part("K555IE2", "D25"); at("D25", 1540,  942); tags("D25", "R9(1)=GND R9(2)=GND");      wire("_W25_1", "D25.R0(1)=D25.R0(2) D25.R0(2)=D25.QD"); wire("D25.B=D25.QA"); wire("D27.QC=D25.A");
-part("K555IE2", "D24"); at("D24", 1780,  984); tags("D24", "R9(1)=GND R9(2)=GND");      wire("_W24_1", "D24.R0(1)=D24.R0(2) D24.R0(2)=D24.QD"); wire("D24.B=D24.QA"); wire("D25.QC=D24.A");
-part("K155LN1", "D20e");at("D20e",2010,  960); wire("_W20e_1","D24.QC=D20e.A D24.QC=D23.ER D24.QC=SEG.E1");
-part("SEGMENT", "SEG"); at("SEG", 2180, 1005); wire("_WSEG_1","SEG.E2=D20e.Y D20e.Y=D22.ER"); tags("SEG", "A B C D E F G")
+part("K555IE2", "D27"); at("D27", 1400,  900); tags("D27", "R9(1)=GND R9(2)=GND A=CLK");wire("_W27_1", "D27.R0(1)=D27.R0(2) D27.R0(2)=D27.QD"); wire("D27.B=D27.QA");
+part("K555IE2", "D25"); at("D25", 1640,  942); tags("D25", "R9(1)=GND R9(2)=GND");      wire("_W25_1", "D25.R0(1)=D25.R0(2) D25.R0(2)=D25.QD"); wire("D25.B=D25.QA"); wire("D27.QC=D25.A");
+part("K555IE2", "D24"); at("D24", 1880,  984); tags("D24", "R9(1)=GND R9(2)=GND");      wire("_W24_1", "D24.R0(1)=D24.R0(2) D24.R0(2)=D24.QD"); wire("D24.B=D24.QA"); wire("D25.QC=D24.A");
+part("K155LN1", "D20e");at("D20e",2110,  960); wire("_W20e_1","D24.QC=D20e.A D24.QC=D23.ER D24.QC=SEG.E1");
+part("SEGMENT", "SEG"); at("SEG", 2280, 1005); wire("_WSEG_1","SEG.E2=D20e.Y D20e.Y=D22.ER"); tags("SEG", "A B C D E F G")
 
-part("K555IR23","D22"); at("D22", 2180, 1170); tags("D22", "D0..7 Q0=A Q1=B Q2=C Q3=D Q4=E Q5=F Q6=G")
-part("K555IR23","D23"); at("D23", 2180, 1370); tags("D23", "D0..7 Q0=A Q1=B Q2=C Q3=D Q4=E Q5=F Q6=G")
+part("K555IR23","D22"); at("D22", 2280, 1170); tags("D22", "D0..7 Q0=A Q1=B Q2=C Q3=D Q4=E Q5=F Q6=G")
+part("K555IR23","D23"); at("D23", 2280, 1370); tags("D23", "D0..7 Q0=A Q1=B Q2=C Q3=D Q4=E Q5=F Q6=G")
 
-part("K155LL1", "D21a");at("D21a",1935, 1170); tags("D21a","A=IO1 B=D7"); wire("_W21a", "D21a.Y=D22.C");
-part("K155LL1", "D21b");at("D21b",1935, 1370); tags("D21b","A=IO1");      wire("_W21b", "D21b.Y=D23.C");
-part("K155LN1", "D20d");at("D20d",1780, 1384); tags("D20d","A=D7");       wire("_W20d", "D20d.Y=D21b.B");
-
--- TODO: Impl K555IR23
+part("K155LL1", "D21a");at("D21a",2085, 1170); tags("D21a","A=IO1 B=D7"); wire("_W21a", "D21a.Y=D22.C");
+part("K155LL1", "D21b");at("D21b",2085, 1370); tags("D21b","A=IO1");      wire("_W21b", "D21b.Y=D23.C");
+part("K155LN1", "D20d");at("D20d",1920, 1384); tags("D20d","A=D7");       wire("_W20d", "D20d.Y=D21b.B");
 
 --==========================================================================
 -- 2. CPU
@@ -140,9 +138,9 @@ part("Z80", "D1") at("D1", 760, 60) tags("D1", "RESET CLK RD WR MREQ IORQ INT WA
 --==========================================================================
 note(190,380, "^IO DECODE")
 note(270,720, "A4..A6 pick the IOn, A7 picks the chip")
-part("K155LL1", "D16d"); at("D16d", 215, 470); tags("D16d", "A=IORQ B=A7"); wire("_W16d", "D16d.Y=D9.S1 D9.S1=D9.S2");
-part("K155LL1", "D16c"); at("D16c", 215, 640); tags("D16c", "A=IORQ"); wire("_W16c", "D16c.Y=D10.S1 D10.S1=D10.S2");
-part("K155LN1", "D20a"); at("D20a", 50,  654); tags("D20a", "A=A7"); wire("_W20a", "D20a.Y=D16c.B");
+part("K155LL1", "D16d"); at("D16d", 215, 484); tags("D16d", "A=IORQ B=A7"); wire("_W16d", "D16d.Y=D9.S2 D9.S1=D9.S2");
+part("K155LL1", "D16c"); at("D16c", 215, 654); tags("D16c", "A=IORQ"); wire("_W16c", "D16c.Y=D10.S2 D10.S1=D10.S2");
+part("K155LN1", "D20a"); at("D20a", 50,  668); tags("D20a", "A=A7"); wire("_W20a", "D20a.Y=D16c.B");
   -- part("NOT", "D20"); 
 
 part("K155ID4", "D9");  at("D9",  400, 400); tags("D9",  "A=A4 B=A5 D=A6 D0=IO0 D1=IO1 D2=IO2  D3=IO3  E0=IO4  E1=IO5  E2=IO6  E3=IO7");  wire("_W9", "D9.D=D9.E")
@@ -220,92 +218,74 @@ part("K155ID4",   "D14");at("D14",1050,774); wire("_W14_1", "D14.D=D14.E D14.D=D
 
 --==========================================================================
 -- 9. INTERRUPT LATCHES  (74LS00 SR latches, one row per interrupt)
---
---      source --[NOT]--+                      +-----------+
---                      +--[NAND R]------------| R       Q |-- INTn
---      IEn (mask) -----+                      |           |
---                                             |           |
---      RESET ----------+                      |           |
---                      +--[NAND S]------------| S      /Q |-- nINTn
---      ack ------------+                      +-----------+
---
 --      R gate: the MASK (IEn) gates the request BEFORE the latch
 --      S gate: ack clears the request.  CT1 and CT2 share the same ack: IO8 = any access to 0x80-0x8F
 --==========================================================================
 note(2500, 20, "INTERRUPT LATCHES (74LS00 SR latches).  IEn = mask bit, ack = strobe that clears the request")
 
-part("K155LA3", "D33a"); at("D33a", 760, 980); wire("_W33a", "D33a.A=D33b.Y"); tags("D33a", "Y=/INT7")
-part("K155LA3", "D33b"); at("D33b", 760,1085); wire("_W33b", "D33b.A=D33a.Y"); tags("D33b", "Y=INT7")
+part("K155LA3", "D33a"); at("D33a", 960,1080); wire("_W33a", "D33a.A=D33b.Y"); tags("D33a", "Y=/INT7")
+part("K155LA3", "D33b"); at("D33b", 960,1185); wire("_W33b", "D33b.A=D33a.Y"); tags("D33b", "Y=INT7")
+part("K155LI1", "D46c"); at("D46c", 760,1094); wire("_W46c", "D46c.Y=D33a.B"); tags("D46c", "A=/RESET B=/KEYBOARD")
+part("K155LA3", "D56d"); at("D56d", 760,1199); wire("_W56d", "D56d.Y=D33b.B"); tags("D56d", "A=IPS2 B=IE7")
 
--- part("K155LA3", "D33d"); at("D33d", 760,1150); wire("_W33d", "D33d.B=D33c.Y"); tags("D33d", "Y=/INT6")
--- part("K155LA3", "D33c"); at("D33c", 760,1240); wire("_W33c", "D33c.B=D33d.Y"); tags("D33c", "Y=INT6")
 
--- part("K155LA3", "D34a"); at("D34a", 760, 980); wire("_W34a", "D34a.A=D34b.Y"); tags("D34a", "Y=/INT5")
--- part("K155LA3", "D34b"); at("D34b", 760,1070); wire("_W34b", "D34b.A=D34a.Y"); tags("D34b", "Y=INT5")
+part("K155LA3", "D33d"); at("D33d", 960,1305); wire("_W33d", "D33d.B=D33c.Y"); tags("D33d", "Y=/INT6 A=/RxRST")
+part("K155LA3", "D33c"); at("D33c", 960,1410); wire("_W33c", "D33c.B=D33d.Y"); tags("D33c", "Y=INT6")
+part("K155LA3", "D56c"); at("D56c", 760,1396); wire("_W56c", "D56c.Y=D33c.A"); tags("D56c", "A=RxRDY B=IE6")
 
--- part("K155LA3", "D34d"); at("D34d", 760,1150); wire("_W34d", "D34d.B=D34c.Y"); tags("D34d", "Y=/INT4")
--- part("K155LA3", "D34c"); at("D34c", 760,1240); wire("_W34c", "D34c.B=D34d.Y"); tags("D34c", "Y=INT4")
+part("K155LA3", "D34a"); at("D34a", 960,1530); wire("_W34a", "D34a.A=D34b.Y"); tags("D34a", "Y=/INT5 B=/TxRST")
+part("K155LA3", "D34b"); at("D34b", 960,1635); wire("_W34b", "D34b.A=D34a.Y"); tags("D34b", "Y=INT5")
+part("K155LA3", "D56b"); at("D56b", 760,1649); wire("_W56b", "D56b.Y=D34b.B"); tags("D56b", "A=TxRDY B=IE5")
 
--- -- interrupt_channel(n, x, y, { title = text, source = net, ack = net, inverted = true if the source is active-low })
--- local function interrupt_channel(n, x, y, c)
---   local sg, rg, lt = "SG" .. n, "RG" .. n, "L" .. n
---   part("NAND", sg .. "=S", rg .. "=R"); part("SR", lt .. "=INT" .. n .. " " .. c.title)
---   if c.inverted then part("NOT", "IV" .. n) end
---   at(sg, x + 220, y); at(rg, x + 220, y + 60); at(lt, x + 460, y + 30)
---   tags(sg, "A=RESET B=" .. c.ack)
---   wire("S" .. n, sg .. ".Y", lt .. ".S")
---   wire("R" .. n, rg .. ".Y", lt .. ".R")
---   tags(rg, "B=IE" .. n)
---   if c.inverted then
---     at("IV" .. n, x, y + 60)
---     tags("IV" .. n, "A=" .. c.source)
---     wire(c.source .. "_N", "IV" .. n .. ".Y", rg .. ".A")
---   else
---     tags(rg, "A=" .. c.source)
---   end
---   tags(lt, "Q=INT" .. n .. " QN=nINT" .. n)
--- end
 
--- --                    n   x     y    source / ack net
--- interrupt_channel(7, 2500,  60, { title = "KEYBOARD", source = "INT_PS2", ack = "KEYBOARD" })
--- interrupt_channel(6, 2500, 190, { title = "RxRDY", source = "RxRDY",   ack = "RxRST" })
--- interrupt_channel(5, 2500, 320, { title = "TxRDY", source = "TxRDY",   ack = "TxRST" })
--- interrupt_channel(4, 2500, 450, { title = "RTC", source = "IRLT",    ack = "RTC_ACK?", inverted = true })
--- interrupt_channel(3, 3250,  60, { title = "CT1", source = "CT_IRQ1", ack = "IO8",      inverted = true })
--- interrupt_channel(2, 3250, 190, { title = "CT2", source = "CT_IRQ2", ack = "IO8",      inverted = true })
--- interrupt_channel(1, 3250, 320, { title = "?", source = "SRC1?",   ack = "ACK1?" })
--- interrupt_channel(0, 3250, 450, { title = "?", source = "SRC0?",   ack = "ACK0?" })
--- note(3250, 580, "INT3/INT2 share one S gate fed by IO8: any access to 0x80-0x8F acks BOTH timers")
--- note(2500, 580, "RTC ack path (RTC_ACK?) and INT1/INT0 sources were not legible")
+part("K155LA3", "D34d"); at("D34d", 960,1755); wire("_W34d", "D34d.B=D34c.Y"); tags("D34d", "Y=/INT4")
+part("K155LA3", "D34c"); at("D34c", 960,1860); wire("_W34c", "D34c.B=D34d.Y"); tags("D34c", "Y=INT4")
+part("K155LI1", "D46a"); at("D46a", 760,1741); wire("_W46a", "D46a.Y=D34d.A"); tags("D46a", "B=/RESET")
+part("K155LA3", "D56a"); at("D56a", 760,1846); wire("_W56a", "D56a.Y=D34c.A"); tags("D56a", "B=IE4")
+part("K155LL1", "D53c"); at("D53c", 620,1727); wire("_W53c", "D53c.Y=D46a.A"); tags("D53c", "B=/MEM13")
+part("K155LI1", "D46b"); at("D46b", 460,1713); wire("_W46b", "D46b.Y=D53c.A"); tags("D46b", "A=/RLT_R B=/RLT_W")
+part("K155LN1", "D50f"); at("D50f", 620,1832); wire("_W50f", "D50f.Y=D56a.A"); tags("D50f", "A=/IRLT")
+
+
+part("K155LA3", "D35a"); at("D35a", 960,1980); wire("_W35a", "D35a.A=D35b.Y"); tags("D35a", "Y=/INT3")
+part("K155LA3", "D35b"); at("D35b", 960,2085); wire("_W35b", "D35b.A=D35a.Y"); tags("D35b", "Y=INT3")
+part("K155LI1", "D46d"); at("D46d", 760,1994); wire("_W46d", "D46d.Y=D35a.B D46d.Y=D35d.A"); tags("D46d", "A=/RESET B=/IO8")
+part("K155LA3", "D55d"); at("D55d", 760,2099); wire("_W55d", "D55d.Y=D35b.B"); tags("D55d", "B=IE3")
+part("K155LN1", "D50d"); at("D50d", 620,2085); wire("_W50d", "D50d.Y=D55d.A"); tags("D50d", "A=/CT_IRQ1")
+
+part("K155LA3", "D35d"); at("D35d", 960,2205); wire("_W35d", "D35d.B=D35c.Y"); tags("D35d", "Y=/INT2")
+part("K155LA3", "D35c"); at("D35c", 960,2310); wire("_W35c", "D35c.B=D35d.Y"); tags("D35c", "Y=INT2")
+part("K155LA3", "D55c"); at("D55c", 760,2296); wire("_W55c", "D55c.Y=D35c.A"); tags("D55c", "B=IE2")
+part("K155LN1", "D50e"); at("D50e", 620,2282); wire("_W50e", "D50e.Y=D55c.A"); tags("D50e", "A=/CT_IRQ2")
+
+part("K155LA3", "D36a"); at("D36a", 960,2430); wire("_W36a", "D36a.A=D36b.Y"); tags("D36a", "Y=/INT1 B=Vcc")
+part("K155LA3", "D36b"); at("D36b", 960,2535); wire("_W36b", "D36b.A=D36a.Y"); tags("D36b", "Y=INT1")
+part("K155LA3", "D55b"); at("D55b", 760,2549); wire("_W55b", "D55b.Y=D36b.B"); tags("D55b", "B=IE1")
+
+part("K155LA3", "D36d"); at("D36d", 960,2655); wire("_W36d", "D36d.B=D36c.Y"); tags("D36d", "Y=/INT0 A=Vcc")
+part("K155LA3", "D36c"); at("D36c", 960,2760); wire("_W36c", "D36c.B=D36d.Y"); tags("D36c", "Y=INT0")
+part("K155LA3", "D55a"); at("D55a", 760,2746); wire("_W55a", "D55a.Y=D36c.A"); tags("D55a", "B=IE0")
 
 --==========================================================================
 -- 10. IE register D30 (OUT 0x50)  -  the interrupt MASK bits IE0..IE7
 --==========================================================================
-note(2500, 700, "IE REGISTER  (OUT 0x50)")
-part("NOR", "IEW=WR/IO5");  part("K555IR23", "D30=IE (OUT 0x50)")
-at("IEW", 2500, 740);  at("D30", 2800, 720)
-tags("IEW", "A=WR B=IO5"); wire("IE_CLK", "IEW.Y", "D30.CP")
-tags("D30", "E=GND D0..7 Q0..7=IE0..7")
+-- note(2500, 700, "IE REGISTER  (OUT 0x50)")
+part("K555IR23", "D30"); at("D30", 350,1320); tags("D30", "ER=GND D0..7 Q0..7=IE0..7")
+part("K155LL1",  "D53d");at("D53d",190,1320); wire("_W53d","D53d.Y=D30.C"); tags("D53d", "A=/WR B=/IO5")
 
 --==========================================================================
 -- 11. INT LINE (to the CPU) and INT STATUS (IN 0x50)
 --      The latch outputs INT7..INT0 are NOT gated by the mask here:
 --      D37 (two NAND4) -> OR -> NOT -> INT       and       D31 (74HC244) puts INT7..INT0 on the data bus
 --==========================================================================
-note(4000, 20, "INT LINE  (D37 2xNAND4 -> OR -> NOT)  (polarity of INTx inputs not verified)")
-part("K155LA6", "D37");  part("OR", "D44");  part("NOT", "D50")
-at("D37", 4000, 60);  at("D44", 4250, 80);  at("D50", 4450, 80)
-tags("D37", "1A=INT7 1B=INT6 1C=INT5 1D=INT4 2A=INT3 2B=INT2 2C=INT1 2D=INT0")
-wire("N4A", "D37.1Y", "D44.A", { dx = 70 }); wire("N4B", "D37.2Y", "D44.B", { dx = 40 })
-wire("INT_OR", "D44.Y", "D50.A"); tags("D50", "Y=INT")
+-- note(1250,1100, "INT LINE  (D37 2xNAND4 -> OR -> NOT)")
+part("K155LA6", "D37a"); at("D37a",1400,1150); tags("D37a", "A=INT7 B=INT6 C=INT5 D=INT4")
+part("K155LA6", "D37b"); at("D37b",1400,1240); tags("D37b", "A=INT3 B=INT2 C=INT1 D=INT0")
+part("K155LL1", "D44a"); at("D44a",1570,1171); wire("_W44a", "D44a.A=D37a.Y D44a.B=D37b.Y")
+part("K155LN1", "D51f"); at("D51f",1730,1171); wire("_W51f", "D51f.A=D44a.Y"); tags("D51f", "Y=INT")
 
-note(4000, 260, "INT STATUS  (IN 0x50)")
-part("NOR", "INTR=RD/IO5");  part("74HC244", "D31=IN 0x50")
-at("INTR", 4000, 300);  at("D31", 4250, 290)            -- RD + IO5 -> output enable of D31
-tags("INTR", "A=RD B=IO5")
-wire("INT_RD", "INTR.Y", "D31.1OE", { dx = 40 }); wire("INT_RD", "INTR.Y", "D31.2OE", { dx = 40 })
-tags("D31", "1A1=INT7 1A2=INT6 1A3=INT5 1A4=INT4 2A1=INT3 2A2=INT2 2A3=INT1 2A4=INT0 1Y1=D7 1Y2=D6 1Y3=D5 1Y4=D4 2Y1=D3 2Y2=D2 2Y3=D1 2Y4=D0")
-note(4000, 440, "INT status and INT line are NOT gated by the mask")
+part("K155LL1", "D44d"); at("D44d",1400,1370); wire("_W44d", "D44d.Y=D31.1OE D44d.Y=D31.2OE"); tags("D44d", "A=/RD B=/IO5")
+part("SN74HC244","D31"); at("D31", 1550,1370); tags("D31", "1A1=INT7 1A2=INT6 1A3=INT5 1A4=INT4 2A1=INT3 2A2=INT2 2A3=INT1 2A4=INT0 1Y1=D7 1Y2=D6 1Y3=D5 1Y4=D4 2Y1=D3 2Y2=D2 2Y3=D1 2Y4=D0")
 
 --==========================================================================
 -- 12. UART interface over USB
@@ -331,10 +311,3 @@ for _, p in ipairs(parts) do
     x = now and now.x, y = now and now.y, bx = b and b.x, by = b and b.y,
   }
 end
-
---==========================================================================
--- Dragged parts: paste the block printed by  Layout > Print moved parts  here
---   SCHEMATIC_LAYOUT = {
---     D54 = { x = 1700, y = 440 },
---   }
---==========================================================================
