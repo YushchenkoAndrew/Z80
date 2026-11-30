@@ -14,7 +14,8 @@ public:
     Add(HY62256A); Add(KM28C17); Add(SN74LS139); Add(K155ID4); Add(SN74HC244);
     Add(K155LA6); Add(K555IE2); Add(XTAL); Add(SR); Add(PS2RX); Add(RTC_SM);
     Add(AND); Add(NAND); Add(K155LL1); Add(NOR); Add(K155LN1); Add(SCN2661AC1N28);
-    Add(SEGMENT); Add(K555IR23); Add(K155LI1); Add(K155LA3);
+    Add(SEGMENT); Add(K555IR23); Add(K155LI1); Add(K155LA3); Add(K555IE5);
+    Add(SN74HC257);
   }
 
   static const Bus::Datasheet* Find(const std::string& name) {
@@ -55,22 +56,22 @@ public:
     .R("<PC0>",14).R("<PC1>",15).R("<PC2>",16).R("<PC3>",17).R("<PC4>",13).R("<PC5>",12).R("<PC6>",11).R("<PC7>",10);
 
   inline static const Bus::Datasheet KR580VI53 = Bus::Datasheet("KR580VI53").LABEL("PIT").W(13)
-    .L("<D0>").L("<D1>").L("<D2>").L("<D3>").L("<D4>").L("<D5>").L("<D6>").L("<D7>").L("_")
-    .L("/RD>").L("/WR>").L("_")
-    .L("A0>") .L("A1>") .L("_")
-    .L("/CS>")
-    .R("<CLK0").R("<GATE0").R("OUT0>").R("_")
-    .R("<CLK1").R("<GATE1").R("OUT1>").R("_")
-    .R("<CLK2").R("<GATE2").R("OUT2>");
+    .L("<D0>", 8).L("<D1>", 7).L("<D2>", 6).L("<D3>", 5).L("<D4>", 4).L("<D5>", 3).L("<D6>", 2).L("<D7>", 1).L("_")
+    .L("/RD>",22).L("/WR>",23).L("_")
+    .L("A0>",19) .L("A1>",20) .L("_")
+    .L("/CS>",21)
+    .R("<CLK0", 9).R("<GATE0",11).R("OUT0>",10).R("_")
+    .R("<CLK1",15).R("<GATE1",14).R("OUT1>",13).R("_")
+    .R("<CLK2",18).R("<GATE2",16).R("OUT2>",17);
 
   inline static const Bus::Datasheet MC146818 = Bus::Datasheet("MC146818").LABEL("RLT").W(13)
-    .L("OSC1>").L("<OSC2").L("_")
-    .L("/CE>") .L("DS>")  .L("RW>")  .L("AS>")  .L("_")
-    .L("<AD0>").L("<AD1>").L("<AD2>").L("<AD3>").L("<AD4>").L("<AD5>").L("<AD6>").L("<AD7>")
-    .R("CKOUT>") .R("<CKFS").R("_")
-    .R("SQW>")   .R("_")
-    .R("/IRQ>")  .R("_")
-    .R("</RESET").R("<PS");
+    .L("OSC1>", 2).L("<OSC2", 3).L("_")
+    .L("/CE>", 13).L("DS>",  17).L("RW>",  15).L("AS>",  14).L("_")
+    .L("<AD0>", 4).L("<AD1>", 5).L("<AD2>", 6).L("<AD3>", 7).L("<AD4>", 8).L("<AD5>", 9).L("<AD6>",10).L("<AD7>",11)
+    .R("CKOUT>",21).R("<CKFS", 20).R("_")
+    .R("SQW>", 23).R("_")
+    .R("/IRQ>",19).R("/STBY>",16).R("MOT>", 1).R("_")
+    .R("</RESET",18).R("<PS", 22);
 
   inline static const Bus::Datasheet W27C512 = Bus::Datasheet("W27C512").LABEL("ROM").W(13)
     .L("A0>", 10) .L("A1>",  9) .L("A2>",   8).L("A3>", 7)  .L("A4>", 6)  .L("A5>",   5).L("A6>",   4) .L("A7>", 3)
@@ -118,18 +119,32 @@ public:
     .R("QA>",  12).R("QB>",   9)
     .R("QC>",   8).R("QD>",  11);
 
-  inline static const Bus::Datasheet K555IR23 = Bus::Datasheet("K555IR23").LABEL("RG").W(13)
+  inline static const Bus::Datasheet K555IE5 = Bus::Datasheet("K555IE5").LABEL("CT").H(7)
+    .L("A>",   14).L("B>",    1)
+    .L("_",     0).L("_",     0)
+    .L("R9(1)>",2).L("R9(2)>",3)
+    .R("QA>",  12).R("QB>",   9)
+    .R("QC>",   8).R("QD>",  11);
+
+  inline static const Bus::Datasheet K555IR23 = Bus::Datasheet("K555IR23").LABEL("RG").W(10)
     .L("/ER>",  1).L("C>",   11).L("_")
     .L("D0>",   3).L("D1>",   4).L("D2>",   7).L("D3>",   8)
     .L("D4>",  13).L("D5>",  14).L("D6>",  17).L("D7>",  18)
     .R("Q0>",   2).R("Q1>",   5).R("Q2>",   6).R("Q3>",   9)
     .R("Q4>",  12).R("Q5>",  15).R("Q6>",  16).R("Q7>",  19);
 
-  inline static const Bus::Datasheet SN74HC244 = Bus::Datasheet("SN74HC244").LABEL("GT").W(13)
+  inline static const Bus::Datasheet SN74HC244 = Bus::Datasheet("SN74HC244").LABEL("GT").W(10)
     .L("/1OE>").L("/2OE>").L("_")
     .L("1A1>", 2).L("1A2>", 4).L("1A3>", 6).L("1A4>", 8).L("2A1>", 11).L("2A2>", 13).L("2A3>", 15).L("2A4>", 17)
     .R("1Y1>",18).R("1Y2>",16).R("1Y3>",14).R("1Y4>",12).R("2Y1>", 9).R("2Y2>", 7).R("2Y3>", 5).R("2Y4>", 3);
 
+  inline static const Bus::Datasheet SN74HC257 = Bus::Datasheet("SN74HC257").LABEL("MX").W(10)
+    .L("/G>", 15).L("/A/B>", 1).L("_")
+    .L("A0>",  2).L("D0>",   3)
+    .L("A1>",  5).L("D1>",   6)
+    .L("A2>", 11).L("D2>",  10)
+    .L("A3>", 14).L("D3>",  13)
+    .R("Q0>",  4).R("Q1>",  7).R("Q2>",  9).R("Q3>", 12);
 
   inline static const Bus::Datasheet K155LN1 = Bus::Datasheet("K155LN1").LABEL("   1").H(4).W(5)
     .L("A>").R("/Y>");
@@ -146,7 +161,7 @@ public:
   inline static const Bus::Datasheet K155LA6 = Bus::Datasheet("K155LA6").LABEL("   &").H(5).W(5)
     .L("A>").L("B>").L("C>").L("D>").R("/Y>");
 
-  inline static const Bus::Datasheet SEGMENT = Bus::Datasheet("SEGMENT").W(13)
+  inline static const Bus::Datasheet SEGMENT = Bus::Datasheet("SEGMENT").W(10)
     .L("E1>",5).L("_").L("_").L("E2>",10)
     .R("<A", 3).R("<B", 9)    .R("<C",  8).R("<D", 6).R("<E", 7).R("<F", 4).R("<G", 1);
 

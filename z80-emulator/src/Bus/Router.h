@@ -10,218 +10,193 @@
 
 namespace Bus {
 
-// Orthogonal wire router for the schematic: A* over a sparse grid.
+// Orthogonal wire router for the schematic: A* over a plain grid, one point every kGrid (14) px, the same dots the window draws.
 //
-//   * The grid lines come from the things on the sheet: every pin tip (its row, and a few columns out from it),
-//     and a few lanes around every chip, its title and every tag name. So wires run where a person would draw them,
-//     not on a pixel grid, and the search stays small.
-//   * Hard rules: a wire never touches a chip, a title, a tag name or the lead of a pin that is not its own end,
-//     never runs along another net's wire and never ends on / touches one (that would look like a connection).
-//   * Soft rules (the costs): short, few bends, few crossings, leave and enter pins horizontally, and a wire of the net
-//     that is already drawn may be shared (a trunk), which is what makes the dots appear.
+//   * A wire is a path from grid point to grid point, one step = one cell. Nothing else: no lanes, no margins, no pixel arithmetic.
+//   * Hard rules: a wire never touches a chip, the lead of a pin that is not its own end, and never uses a grid edge of another net.
+//     Text (a chip's title, the name of a tag) is avoided too, but may be crossed if there is no other way (the last search of Find).
+//   * Two nets may cross, but only straight through a point, one going across, the other up/down. A bend or a T of one net on a point
+//     of another one would look like a connection, so that is not allowed either.
+//   * Soft rules (the costs): short, few bends, few crossings, and a wire of the net that is already drawn may be shared (a trunk),
+//     which is what makes the dots appear.
+//   * A wire leaves a pin straight out, and arrives at one the same way (a pin's wire never turns right on the tip).
+//   * The name of a pin (a tag) is written at the end of its line. Past that end there is room (`room` cells) where another net's wire may cross straight
+//     up/down: the caller then lengthens the line and moves the name forward, past the wire (see Lead).
 //
-//   Reset();  Solid(..) / Lead(..) for everything on the sheet;  Done();
-//   then for every net:  Find(a, b, mine) for each route, and Place(lines) when the net is final.
+//   Reset();  Block(..) / Lead(..) for everything on the sheet;  Done();
+//   then for every net:  Find(a, b, net, mine) for each route, and Place(lines) when the net is final.
 class Router {
 public:
   using P = olc::vi2d;
+  static constexpr int32_t kGrid = 14;                                              // px between two grid points. Everything handed to the router (chips, tips) must be on the grid
   struct Rect { P a, b; };                                                          // corners, both included
-  struct Wall { P a, b; };                                                          // a straight piece of wire; for a lead `a` is its tip
-  struct End  { P pos; bool right; bool branch = false; int32_t span = 0; };        // the free end (tip) of a pin and which way its lead points.
-                                                                                    // branch: the pin's line goes on past the tip (a name is written at its end) and a wire joins that line from above or below, not along it;
-                                                                                    //         pos is the nearest point it may join, and it may join anywhere from there to `span` px further out: the search picks the best
+  struct Wall { P a, b; };                                                          // a straight piece of wire
+  struct End  { P pos; bool right; int32_t line = 0; };                             // the free end (tip) of a pin and which way its lead points.
+                                                                                    // line > 0: the pin's line goes on past the tip for `line` cells (a name is written at its end) and a wire of its net
+                                                                                    //           may join it from above or below at any of those points (not at the tip itself): the search picks the best
 
-  void Reset() { solids.clear(); leads.clear(); runs.clear(); walls.clear(); branches.clear(); xs.clear(); ys.clear(); }
+  void Reset() { shapes.clear(); leads.clear(); nx = ny = 0; }
 
-  // a chip, a title, a tag name: nothing may touch it. `lanes` grid lines run round it: the first `pad` px away, then one every `step` px
-  // (x and y apart: above and below a chip the lanes are a text row apart, beside it they are close).
-  // `keep` = a margin of its own that no wire may enter, whatever grid line it follows (the lanes of other chips run right across the sheet,
-  // so without it a wire can run a pixel or two from a chip): it must be smaller than `pad`, a wire is allowed on the lane itself
-  void Solid(const Rect& r, const P& pad, int lanes, const P& step, const P& keep = P(0, 0)) {
-    solids.push_back({ r, { r.a - keep, r.b + keep } });
-    for (int k = 0; k < lanes; k++) {
-      const P d = pad + step * k;
-      xs.push_back(r.a.x - d.x); xs.push_back(r.b.x + d.x); ys.push_back(r.a.y - d.y); ys.push_back(r.b.y + d.y);
+  // something no wire may touch: a chip, or (hard = false) a text a wire would rather not cross
+  void Block(const Rect& r, bool hard = true) { shapes.push_back({ Norm(r.a, r.b), hard }); }
+
+  // the lead of a pin, from the chip's edge (inner) to its tip, and `line` cells more if the pin's line goes on (see End::line).
+  // net = the net of the pin if a wire is going to leave it (the point right outside the tip is kept for that net), -1 if none will
+  // room > 0: the pin has a name (nameW px wide) written past the end of its line: for up to `room` cells beyond that end another net's wire may cross the line
+  // (straight up/down, never along it; fewer cells when something else is too near). The name moves forward past such a wire, so the router keeps clear
+  // of the place it would be at the furthest. How many cells that is: see Room()
+  void Lead(const P& tip, const P& inner, int32_t line = 0, int net = -1, int32_t room = 0, int32_t nameW = 0) { leads.push_back({ tip, inner, line, net, room, nameW, 0 }); }
+
+  // the cells past the end of the line of the pin at `tip` where a wire may cross it (valid after Done())
+  int32_t Room(const P& tip) const { for (const auto& l : leads) if (l.tip.x == tip.x && l.tip.y == tip.y) return l.zone; return 0; }
+
+  // after the last Block() / Lead(): build the grid
+  void Done() {
+    P lo(INT_MAX, INT_MAX), hi(INT_MIN, INT_MIN);
+    const auto grow = [&](const P& p) { lo = P(std::min(lo.x, p.x), std::min(lo.y, p.y)); hi = P(std::max(hi.x, p.x), std::max(hi.y, p.y)); };
+    for (const auto& s : shapes) { grow(s.r.a); grow(s.r.b); }
+    for (const auto& l : leads) { grow(l.tip); grow(l.inner); grow(l.tip + P((l.tip.x > l.inner.x ? 1 : -1) * ((l.line + l.room + 1) * kGrid + 6 + l.nameW), 0)); }
+    if (lo.x > hi.x) lo = hi = P(0, 0);
+
+    gx = FloorDiv(lo.x, kGrid) - kMargin; gy = FloorDiv(lo.y, kGrid) - kMargin;       // room round the sheet to go round it
+    nx = CeilDiv(hi.x, kGrid) + kMargin - gx + 1;  ny = CeilDiv(hi.y, kGrid) + kMargin - gy + 1;
+    const size_t n = (size_t)nx * ny;
+    node.assign(n, 0); right.assign(n, 0); down.assign(n, 0); arms.assign(n, 0); keep1.assign(n, -1); keep2.assign(n, -1);
+
+    for (const auto& s : shapes) Mark(s.r, s.hard ? kHard : kSoft);
+
+    for (auto& l : leads) {
+      const int32_t out = l.tip.x > l.inner.x ? 1 : -1;
+      const int32_t from = std::min(l.inner.x, l.tip.x + out * l.line * kGrid), to = std::max(l.inner.x, l.tip.x + out * l.line * kGrid);
+      const int iy = Cell(l.tip).y, x0 = CeilDiv(from, kGrid) - gx, x1 = FloorDiv(to, kGrid) - gx;
+      if (iy < 0 || iy >= ny) continue;
+      for (int ix = std::max(x0, 0); ix <= std::min(x1, nx - 1); ix++) {             // the points of the lead are taken, and the pieces between them (a wire may not run along it)
+        node[iy * nx + ix] |= kHard;
+        if (ix < x1 && ix + 1 < nx) right[iy * nx + ix] |= kHard;
+      }
+      if (l.net < 0 || l.line > 0) continue;                                         // the point right outside the tip belongs to the net of the pin
+      const P front = Cell(l.tip + P(out * kGrid, 0));
+      if (front.x < 0 || front.x >= nx || front.y < 0 || front.y >= ny) continue;
+      int16_t& k1 = keep1[front.y * nx + front.x]; int16_t& k2 = keep2[front.y * nx + front.x];
+      if (k1 < 0 || k1 == l.net) k1 = (int16_t)l.net; else k2 = (int16_t)l.net;
+    }
+
+    // the zones past the names: a point stays a zone only while it, and the one after it, are free (a pin that has no other way out than through it would be stuck:
+    // a wire may not turn on a zone point), and it is not the point in front of a pin's tip
+    for (auto& l : leads) {
+      if (l.room <= 0) continue;
+      const int32_t out = l.tip.x > l.inner.x ? 1 : -1;
+      const int iy = Cell(l.tip).y, end = Cell(P(l.tip.x + out * l.line * kGrid, l.tip.y)).x;
+      if (iy < 0 || iy >= ny) continue;
+      const auto free = [&](int ix) { return ix >= 0 && ix < nx && !(node[iy * nx + ix] & (kHard | kSoft)); };
+      const auto kept = [&](int ix) { return keep1[iy * nx + ix] >= 0 || keep2[iy * nx + ix] >= 0; };
+      for (int k = 1; k <= l.room; k++) {
+        const int ix = end + out * k;
+        if (!free(ix) || !free(ix + out) || kept(ix) || kept(ix + out)) break;
+        l.zone = k;
+      }
+      for (int k = 1; k <= l.zone; k++) {
+        node[iy * nx + end + out * k] |= kZone;
+        right[iy * nx + (out > 0 ? end + k - 1 : end - k)] |= kHard;                   // (the piece between this point and the one before it)
+      }
+      // the place of the name at the furthest (or, with no zone, as it is): no wire without need
+      const int32_t begin = l.tip.x + out * (l.line * kGrid + (l.zone ? (l.zone + 1) * kGrid : 2));
+      const int32_t last = l.tip.x + out * ((l.line + l.zone + 1) * kGrid + 6 + l.nameW);
+      Mark(Norm(P(begin, l.tip.y - 7), P(last, l.tip.y + 7)), kSoft);
     }
   }
-  void Solid(const Rect& r, int32_t pad, int lanes) { Solid(r, P(pad, pad), lanes, P(kStep, kStep)); }
 
-  // the lead of a pin (tip = its free end): its row, and columns out from the tip, are grid lines.
-  // `run` px past the tip are kept straight: no wire turns there, and a wire of another net does not come near them
-  // (a bend or a vertical a pixel or two from a tip looks like a part of the pin, or like a connection to it)
-  void Lead(const P& tip, const P& inner, int32_t run = kClear) {
-    leads.push_back({ tip, inner });
-    const int32_t out = tip.x > inner.x ? 1 : -1;
-    ys.push_back(tip.y); xs.push_back(tip.x);
-    for (int k = 0; k < kColumns; k++) xs.push_back(tip.x + out * (kLeg + k * kStep));
-    Run(tip, out > 0, run);
+  // a net is final: the next ones keep clear of it. Its points must be on the grid (a path from Find is)
+  void Place(const std::vector<std::vector<P>>& lines) {
+    for (const auto& l : lines) for (size_t i = 1; i < l.size(); i++) Walk(l[i - 1], l[i], [&](int ix, int iy, int bits) { if (ix >= 0 && iy >= 0 && ix < nx && iy < ny) arms[iy * nx + ix] |= (uint8_t)bits; });
   }
 
-  // a wire leaving this tip must go straight on for `len` px (room for a name written above it)
-  void Run(const P& tip, bool right, int32_t len) {
-    const int32_t out = right ? 1 : -1;
-    runs.push_back({ tip, P(tip.x + out * len, tip.y) });
-    xs.push_back(tip.x + out * (len + 1));                                          // and there is a grid line where it may first turn
-  }
-
-  // the line of a pin that goes on past its tip, with a name at its end. Nothing may touch it, except that a wire of the pin's own net may join it
-  // from the side anywhere from `from` to `to` px out from the tip (see End::branch)
-  void Branch(const P& tip, bool right, int32_t from, int32_t to) {
-    const int32_t out = right ? 1 : -1;
-    const P a(tip.x + out * from, tip.y), b(tip.x + out * to, tip.y);
-    branches.push_back({ Norm(P(tip.x + out, tip.y - 7), P(b.x, tip.y + 7)), a, std::min(a.x, b.x), std::max(a.x, b.x), tip.y });
-    for (int32_t d = from; d <= to; d += kStep) xs.push_back(tip.x + out * d);        // columns to come down on
-  }
-
-  void Done() {
-    for (auto* v : { &xs, &ys }) { std::sort(v->begin(), v->end()); v->erase(std::unique(v->begin(), v->end()), v->end()); }
-  }
-
-  void Place(const std::vector<std::vector<P>>& lines) {                            // a net is final: the next ones keep clear of it
-    for (const auto& l : lines) for (size_t i = 1; i < l.size(); i++) walls.push_back({ l[i - 1], l[i] });
-  }
-
-  // the path from a to b (empty if there is none); `mine` = the pieces already drawn of the same net, which may be shared
-  std::vector<P> Find(const End& a, const End& b, const std::vector<Wall>& mine) const {
-    // look near first, further only if it has to be; the margins (strict) are given up only when there is no way without
-    for (const auto& [reach, strict] : { std::pair{ 96, true }, { 320, true }, { 320, false }, { 1200, true }, { 1200, false } })
-      if (auto p = Search(a, b, mine, reach, strict); !p.empty()) return p;
+  // the path from a to b as its corners (empty if there is none); `mine` = the pieces already drawn of the same net, which may be shared
+  std::vector<P> Find(const End& a, const End& b, int net, const std::vector<Wall>& mine) const {
+    if (nx == 0) return {};
+    // look near first, further only if it has to be; the soft rules (text, the points kept for other pins) are given up only when there is no way without
+    for (const auto& [reach, strict] : { std::pair{ 7, true }, { 24, true }, { 24, false }, { 90, true }, { 90, false } })
+      if (auto p = Search(a, b, net, mine, reach, strict); !p.empty()) return p;
     return {};
   }
 
 private:
-  static constexpr int32_t kStep = 8, kLeg = 16, kColumns = 4;                      // lane spacing / first column out from a tip / how many
-  static constexpr int32_t kSlot = 6, kSlots = 8;                                   // spare columns round the middle of a gap (a bus needs one each)
-  static constexpr int32_t kPx = 4, kReuse = 2, kBend = 64, kTip = 200, kCross = 120;   // costs, in quarter pixels
-  static constexpr int32_t kApart = 5;                                              // two nets side by side keep at least this far apart
-  static constexpr int32_t kClear = 13;                                             // how far past a tip a wire stays straight / how near to the tip of a pin that is not its own a wire may come: a text row (14) less one
-  static constexpr int32_t kUnknown = -2, kBlocked = -1;
-  static constexpr int kBudget = 40000;                                             // states one search may look at: a route that cannot be made (chips on top of each other) must not hang the window
+  static constexpr int kMargin = 20;                                                // cells of free room round the outermost chip
+  static constexpr int32_t kStep = 8, kReuse = 3, kBend = 12, kCross = 20, kPush = 10;   // costs: a cell, a cell of a wire of the net that is already there, a corner, a crossing, a crossing that pushes a name further out
+  static constexpr int kBudget = 60000;                                             // states one search may look at: a route that cannot be made must not hang the window
 
-  struct Seg { int32_t x0, y0, x1, y1; };                                           // a horizontal or vertical piece, corners ordered
-  static Seg Norm(const P& p, const P& q) { return { std::min(p.x, q.x), std::min(p.y, q.y), std::max(p.x, q.x), std::max(p.y, q.y) }; }
-  static bool Hit(const Seg& e, const Seg& s) { return e.x1 >= s.x0 && e.x0 <= s.x1 && e.y1 >= s.y0 && e.y0 <= s.y1; }   // for two such pieces: do they share a point?
+  enum Dir { LEFT, RIGHT, UP, DOWN };                                               // the way a wire is heading; 1 << Dir is its bit in `arms`, and d ^ 1 is the way back
+  static constexpr int dx[4] = { -1, 1, 0, 0 }, dy[4] = { 0, 0, -1, 1 };
+  static constexpr uint8_t kHard = 1, kSoft = 2, kZone = 4;                         // (kZone: a point where a wire may only cross straight up/down)
+  static constexpr uint8_t kAcross = 3, kUpDown = 12;                               // a wire straight through a point: left+right, up+down
 
-  struct Field {                                                                    // what is near one search
-    struct Lead { Seg s, zone; P tip; };                                            // zone: the few pixels past the tip
-    struct Branch { Seg band; P from; int32_t x0, x1, y; };                         // band: the line and a few px round it; from: the nearest point a wire may join; x0..x1: where it may join
-    std::vector<Seg> solid, other, own, run; std::vector<Lead> lead; std::vector<Branch> branch; P a, b; bool strict = true;
+  static int32_t FloorDiv(int32_t a, int32_t b) { return a / b - ((a % b != 0) && ((a < 0) != (b < 0))); }
+  static int32_t CeilDiv(int32_t a, int32_t b) { return -FloorDiv(-a, b); }
+  static Rect Norm(const P& p, const P& q) { return { P(std::min(p.x, q.x), std::min(p.y, q.y)), P(std::max(p.x, q.x), std::max(p.y, q.y)) }; }
 
-    // what a wire piece p-q costs, or kBlocked
-    int32_t Piece(const P& p, const P& q) const {
-      const Seg e = Norm(p, q);
-      for (const auto& r : solid) if (Hit(e, r)) return kBlocked;
-      const int32_t len = e.x1 - e.x0 + e.y1 - e.y0;
-      int32_t cost = len * kPx, shared = 0;
-      for (const auto& t : branch) if (Hit(e, t.band)) {                          // the line of a named pin: only a wire of its own, from the side, at one of the points where it may join
-        const bool vertical = e.x0 == e.x1 && e.x0 >= t.x0 && e.x0 <= t.x1;
-        if (!(vertical && ((t.from == a && p.y == t.y) || (t.from == b && q.y == t.y)))) return kBlocked;
-      }
-      for (const auto& l : lead) {
-        const bool mine = l.tip == a || l.tip == b;
-        if (Hit(e, l.s)) {
-          const bool single = std::max(e.x0, l.s.x0) == std::min(e.x1, l.s.x1) && std::max(e.y0, l.s.y0) == std::min(e.y1, l.s.y1);
-          if (mine && single && P(std::max(e.x0, l.s.x0), std::max(e.y0, l.s.y0)) == l.tip) continue;   // out of / into its own pin
-          return kBlocked;
-        }
-        if (!mine && strict && Hit(e, l.zone)) return kBlocked;                               // close to the tip of another pin: it would look connected to it
-      }
-      if (strict) for (const auto& w : other) {                                     // beside another net's wire, a few px away: it would look like one thick wire
-        if (e.y0 == e.y1 && w.y0 == w.y1 && e.y0 != w.y0 && std::abs(e.y0 - w.y0) < kApart && std::min(e.x1, w.x1) > std::max(e.x0, w.x0)) return kBlocked;
-        if (e.x0 == e.x1 && w.x0 == w.x1 && e.x0 != w.x0 && std::abs(e.x0 - w.x0) < kApart && std::min(e.y1, w.y1) > std::max(e.y0, w.y0)) return kBlocked;
-      }
-      for (const auto& w : other) {
-        if (!Hit(e, w)) continue;
-        const int32_t x0 = std::max(e.x0, w.x0), x1 = std::min(e.x1, w.x1), y0 = std::max(e.y0, w.y0), y1 = std::min(e.y1, w.y1);
-        if (x0 != x1 || y0 != y1) return kBlocked;                                  // along another net's wire
-        const P at(x0, y0);
-        if (at == a || at == b) continue;                                           // (a pin that is in two nets)
-        if ((at.x == w.x0 && at.y == w.y0) || (at.x == w.x1 && at.y == w.y1)) return kBlocked;   // touches the end of one
-        if (at != p) cost += kCross;                                                // a crossing (one at p was paid for by the piece before)
-      }
-      for (const auto& w : own) if (Hit(e, w)) shared += std::min(e.x1, w.x1) - std::max(e.x0, w.x0) + std::min(e.y1, w.y1) - std::max(e.y0, w.y0);
-      return cost - std::min(shared, len) * (kPx - kReuse);
+  P Cell(const P& p) const { return P(FloorDiv(p.x + kGrid / 2, kGrid) - gx, FloorDiv(p.y + kGrid / 2, kGrid) - gy); }   // the grid point nearest to p, as column / row of the arrays
+
+  // p-q straight, on the grid: every point on it with the ways the wire leaves it: f(column, row, bits)
+  template <class F> void Walk(const P& p, const P& q, F&& f) const {
+    const P a = Cell(p), b = Cell(q);
+    const int sx = (b.x > a.x) - (b.x < a.x), sy = (b.y > a.y) - (b.y < a.y);
+    const int dir = sx > 0 ? RIGHT : sx < 0 ? LEFT : sy < 0 ? UP : DOWN, steps = std::max(std::abs(b.x - a.x), std::abs(b.y - a.y));
+    for (int k = 0; k <= steps; k++) f(a.x + sx * k, a.y + sy * k, (k > 0 ? 1 << (dir ^ 1) : 0) | (k < steps ? 1 << dir : 0));
+  }
+
+  // what a rectangle touches: the points inside it, and the pieces between two points that it touches or contains
+  void Mark(const Rect& r, uint8_t bit) {
+    const int c0 = CeilDiv(r.a.x, kGrid) - gx, c1 = FloorDiv(r.b.x, kGrid) - gx, r0 = CeilDiv(r.a.y, kGrid) - gy, r1 = FloorDiv(r.b.y, kGrid) - gy;
+    const int e0 = CeilDiv(r.a.x - kGrid, kGrid) - gx, f0 = CeilDiv(r.a.y - kGrid, kGrid) - gy;   // first piece that reaches into it
+    for (int iy = std::max(r0, 0); iy <= std::min(r1, ny - 1); iy++) {
+      for (int ix = std::max(c0, 0); ix <= std::min(c1, nx - 1); ix++) node[iy * nx + ix] |= bit;
+      for (int ix = std::max(e0, 0); ix <= std::min(c1, nx - 2); ix++) right[iy * nx + ix] |= bit;
     }
+    for (int ix = std::max(c0, 0); ix <= std::min(c1, nx - 1); ix++)
+      for (int iy = std::max(f0, 0); iy <= std::min(r1, ny - 2); iy++) down[iy * nx + ix] |= bit;
+  }
 
-    bool Free(const P& p) const {                                                   // may a wire turn here?
-      const Seg e = Norm(p, p);
-      for (const auto& r : solid) if (Hit(e, r)) return false;
-      for (const auto& l : lead)  if (Hit(e, l.s)) return false;
-      for (const auto& t : branch) if (Hit(e, t.band)) return false;
-      for (const auto& w : other) if (Hit(e, w)) return false;
-      if (strict) for (const auto& r : run) if (Hit(e, r)) return false;            // too near a tip to turn
-      return true;
-    }
-  };
+  std::vector<P> Search(const End& a, const End& b, int net, const std::vector<Wall>& mine, int reach, bool strict) const {
+    const P ca = Cell(a.pos), cb = Cell(b.pos);
+    if (ca.x < 0 || cb.x < 0 || ca.y < 0 || cb.y < 0 || ca.x >= nx || cb.x >= nx || ca.y >= ny || cb.y >= ny) return {};
+    const int lx = std::max(0, std::min(ca.x, cb.x) - reach), hx = std::min(nx - 1, std::max(ca.x, cb.x) + reach);   // the part of the grid that is looked at
+    const int ly = std::max(0, std::min(ca.y, cb.y) - reach), hy = std::min(ny - 1, std::max(ca.y, cb.y) + reach);
+    const int wx = hx - lx + 1, wy = hy - ly + 1;
+    const auto local = [&](int x, int y) { return (y - ly) * wx + (x - lx); };
 
-  std::vector<P> Search(const End& a, const End& b, const std::vector<Wall>& mine, int32_t reach, bool strict) const {
-    const P lo(std::min(a.pos.x, b.pos.x) - reach, std::min(a.pos.y, b.pos.y) - reach);
-    const P hi(std::max(a.pos.x, b.pos.x) + reach, std::max(a.pos.y, b.pos.y) + reach);
-    const bool facing = a.right != b.right && (a.right ? a.pos.x <= b.pos.x : b.pos.x <= a.pos.x);
-    const int32_t mid = (a.pos.x + b.pos.x) / 2;
+    std::vector<uint8_t> own(wx * wy, 0);                                           // the arms of the net's own wires
+    for (const auto& w : mine) Walk(w.a, w.b, [&](int ix, int iy, int bits) { if (ix >= lx && ix <= hx && iy >= ly && iy <= hy) own[local(ix, iy)] |= (uint8_t)bits; });
 
-    const auto slice = [](const std::vector<int32_t>& v, int32_t from, int32_t to) { return std::vector<int32_t>(std::lower_bound(v.begin(), v.end(), from), std::upper_bound(v.begin(), v.end(), to)); };
-    std::vector<int32_t> X = slice(xs, lo.x, hi.x), Y = slice(ys, lo.y, hi.y);
-    if (facing) for (int k = -kSlots; k <= kSlots; k++) X.push_back(mid + k * kSlot);
-    const auto drop = [](std::vector<int32_t>& v, int32_t p, int32_t q) {          // a grid line a few px from an end would only make a small jog
-      v.erase(std::remove_if(v.begin(), v.end(), [&](int32_t t) { return (t != p && std::abs(t - p) < kStep) || (t != q && std::abs(t - q) < kStep); }), v.end());
-    };
-    drop(X, a.pos.x, b.pos.x); drop(Y, a.pos.y, b.pos.y);
-    X.push_back(a.pos.x); X.push_back(b.pos.x); Y.push_back(a.pos.y); Y.push_back(b.pos.y);
-    for (const End* e : { &a, &b }) if (e->branch) { Y.push_back(e->pos.y - kClear - 1); Y.push_back(e->pos.y + kClear + 1); }   // a wire joins a branch point from above or below, straight for a text row
-    for (auto* v : { &X, &Y }) { std::sort(v->begin(), v->end()); v->erase(std::unique(v->begin(), v->end()), v->end()); }
+    const uint8_t seen = strict ? kHard | kSoft : kHard;
+    const int ao = a.right ? 1 : -1, bo = b.right ? 1 : -1;
+    const int startX0 = std::min(ca.x + (a.line ? ao : 0), ca.x + ao * a.line), startX1 = std::max(ca.x + (a.line ? ao : 0), ca.x + ao * a.line);   // the points a wire may start from
+    const int goalX0  = std::min(cb.x + (b.line ? bo : 0), cb.x + bo * b.line), goalX1  = std::max(cb.x + (b.line ? bo : 0), cb.x + bo * b.line);   // and arrive at: one, or along the line of a named pin
+    const int natural = b.right ? LEFT : RIGHT;                                     // the way a wire goes into a pin
+    const bool facing = a.right != b.right && (a.right ? ca.x <= cb.x : cb.x <= ca.x);
+    const int mid = (ca.x + cb.x) / 2;
+    const auto isGoalPoint = [&](int x, int y) { return y == cb.y && x >= goalX0 && x <= goalX1; };
+    const auto isGoal = [&](int x, int y, int d) { return isGoalPoint(x, y) && (b.line ? d >= UP : d == natural); };   // (onto a line it comes down from above or up from below)
 
-    Field f; f.a = a.pos; f.b = b.pos; f.strict = strict;
-    const auto near = [&](const P& p, const P& q) { return std::max(p.x, q.x) >= lo.x && std::min(p.x, q.x) <= hi.x && std::max(p.y, q.y) >= lo.y && std::min(p.y, q.y) <= hi.y; };
-    for (const auto& r : solids) if (near(r.wide.a, r.wide.b)) f.solid.push_back(strict ? Norm(r.wide.a, r.wide.b) : Norm(r.core.a, r.core.b));
-    for (const auto& w : leads) if (near(w.a, w.b)) {
-      const bool right = w.a.x > w.b.x;                                             // the lead points right: its tip is the right end
-      f.lead.push_back({ Norm(w.a, w.b), { right ? w.a.x : w.a.x - kClear, w.a.y, right ? w.a.x + kClear : w.a.x, w.a.y }, w.a });
-    }
-    for (const auto& w : runs)  if (near(w.a, w.b)) f.run.push_back(Norm(w.a, w.b));
-    for (const End* e : { &a, &b }) if (e->branch) {                                // no turning within a text row above or below the places where a wire may join
-      const int32_t far = e->pos.x + (e->right ? e->span : -e->span);
-      f.run.push_back({ std::min(e->pos.x, far), e->pos.y - kClear, std::max(e->pos.x, far), e->pos.y + kClear });
-    }
-    for (const auto& t : branches) if (near(P(t.band.x0, t.band.y0), P(t.band.x1, t.band.y1))) f.branch.push_back(t);
-    for (const auto& w : walls) if (near(w.a, w.b)) f.other.push_back(Norm(w.a, w.b));
-    for (const auto& w : mine)  if (near(w.a, w.b)) f.own.push_back(Norm(w.a, w.b));
+    const int32_t perCell = mine.empty() ? kStep : kReuse;                          // the least a cell can cost
+    const auto h = [&](int x, int y) { return perCell * (std::max({ 0, goalX0 - x, x - goalX1 }) + std::abs(y - cb.y)); };
 
-    const int nx = (int)X.size(), ny = (int)Y.size(), nodes = nx * ny;
-    const auto index = [](int32_t v, const std::vector<int32_t>& L) { return (int)(std::lower_bound(L.begin(), L.end(), v) - L.begin()); };
-    const auto columns = [&](const End& e) {                                        // the columns of an end where a wire may start / arrive: one, or along the line of a branch pin
-      const int32_t far = e.pos.x + (e.branch ? (e.right ? e.span : -e.span) : 0);
-      return std::pair{ index(std::min(e.pos.x, far), X), index(std::max(e.pos.x, far), X) };
-    };
-    const std::pair<int, int> sc = columns(a), gc = columns(b);                     // (plain variables: a lambda may not capture a structured binding before C++20)
-    const int sx0 = sc.first, sx1 = sc.second, gx0 = gc.first, gx1 = gc.second;
-    const int sy = index(a.pos.y, Y), gy = index(b.pos.y, Y);
-    const auto isStart = [&](int ix, int iy) { return iy == sy && ix >= sx0 && ix <= sx1; };
-    const auto isGoal  = [&](int ix, int iy) { return iy == gy && ix >= gx0 && ix <= gx1; };
-
-    // a state = (node, the way the wire is heading): 0 left, 1 right, 2 up, 3 down
-    static constexpr int dx[4] = { -1, 1, 0, 0 }, dy[4] = { 0, 0, -1, 1 };
-    const int heading = a.right ? 1 : 0, natural = b.right ? 0 : 1;                 // out of a / into b the way a lead is drawn
-    std::vector<int32_t> g(nodes * 4, INT_MAX), prev(nodes * 4, -1), piece(nodes * 4, kUnknown);
-    std::vector<int8_t> turn(nodes, -1);
-
-    const int32_t perPx = f.own.empty() ? kPx : kReuse;                             // the least a pixel can cost: with no wire of its own net near, all of them cost the full price
-    const auto h = [&](int ix, int iy) { return perPx * (std::max({ 0, X[gx0] - X[ix], X[ix] - X[gx1] }) + std::abs(Y[iy] - Y[gy])); };
+    std::vector<int32_t> g((size_t)wx * wy * 4, INT_MAX), prev((size_t)wx * wy * 4, -1);
     struct Entry { int32_t f, h, state; bool operator>(const Entry& o) const { return f != o.f ? f > o.f : h > o.h; } };   // equal cost: the one nearer the goal first
     std::priority_queue<Entry, std::vector<Entry>, std::greater<>> open;
-    for (int ix = sx0; ix <= sx1; ix++) {                                           // every point where a branch pin may be joined is a start (and costs nothing: the line is there anyway)
-      const int start = (sy * nx + ix) * 4 + heading;
-      g[start] = 0; open.push({ h(ix, sy), h(ix, sy), start });
+    for (int x = startX0; x <= startX1; x++) for (int d : { a.line ? UP : (a.right ? RIGHT : LEFT), a.line ? DOWN : (a.right ? RIGHT : LEFT) }) {   // from a pin's tip straight out, from its line up or down
+      const int s = local(x, ca.y) * 4 + d;
+      if (g[s] == 0) continue;
+      g[s] = 0; open.push({ h(x, ca.y), h(x, ca.y), s });
     }
 
     for (int looked = 0; !open.empty() && looked < kBudget; looked++) {
       const auto [fcost, hcost, s] = open.top(); open.pop();
-      const int d = s & 3, node = s >> 2, ix = node % nx, iy = node / nx;
       if (fcost - hcost > g[s]) continue;                                           // an old entry
+      const int d = s & 3, at = s >> 2, x = at % wx + lx, y = at / wx + ly, gn = y * nx + x;
 
-      if (isGoal(ix, iy)) {                                                         // there: walk back, keep only the corners
+      if (isGoal(x, y, d)) {                                                        // there: walk back, keep only the corners
         std::vector<P> path;
-        for (int t = s; t >= 0; t = prev[t]) { const int m = t >> 2; path.push_back(P(X[m % nx], Y[m / nx])); }
+        for (int t = s; t >= 0; t = prev[t]) { const int m = t >> 2; path.push_back(P((m % wx + lx + gx) * kGrid, (m / wx + ly + gy) * kGrid)); }
         std::reverse(path.begin(), path.end());
         std::vector<P> out;
         for (const P& p : path) {
@@ -231,41 +206,42 @@ private:
         return out;
       }
 
-      const bool atStart = isStart(ix, iy);
+      const bool first = prev[s] < 0;                                               // the start: the wire goes on the way it was set off (no corner on a tip, or on the line of a pin)
       for (int nd = 0; nd < 4; nd++) {
         if (nd == (d ^ 1)) continue;                                                // no U-turns
-        const int jx = ix + dx[nd], jy = iy + dy[nd];
-        if (jx < 0 || jy < 0 || jx >= nx || jy >= ny) continue;
+        if (nd != d && (first || arms[gn] || (node[gn] & kZone))) continue;         // a corner needs a point of its own (not one that is crossing a wire of another net, or a name's line)
+        const int mx = x + dx[nd], my = y + dy[nd];
+        if (mx < lx || my < ly || mx > hx || my > hy) continue;
+        const int gm = my * nx + mx;
 
-        if (nd != d && !atStart) {                                                  // a corner needs a free point
-          int8_t& t = turn[node];
-          if (t < 0) t = f.Free(P(X[ix], Y[iy])) ? 1 : 0;
-          if (!t) continue;
+        if ((nd < 2 ? right[std::min(gn, gm)] : down[std::min(gn, gm)]) & seen) continue;   // runs into something
+        if ((node[gm] & seen) && !isGoal(mx, my, nd)) continue;
+        if ((node[gm] & kZone) && nd < 2) continue;                                 // (only straight across)
+        if (strict && ((keep1[gm] >= 0 && keep1[gm] != net) || (keep2[gm] >= 0 && keep2[gm] != net))) continue;   // the point in front of the tip of another net's pin
+        if (arms[gn] & (1 << nd)) continue;                                         // along a wire of another net
+        int32_t c = ((own[local(x, y)] >> nd) & 1 ? kReuse : kStep) + ((node[gm] & kZone) ? kPush : 0);
+        if (arms[gm]) {
+          if (arms[gm] != (nd < 2 ? kUpDown : kAcross)) continue;                   // a corner / a T / an end of another net's wire
+          c += kCross;                                                              // straight across it
         }
-        int32_t& p = piece[node * 4 + nd];
-        if (p == kUnknown) p = f.Piece(P(X[ix], Y[iy]), P(X[jx], Y[jy]));
-        if (p == kBlocked) continue;
+        if (nd != d) c += kBend + (facing && nd >= UP ? std::abs(x - mid) : 0);     // of the possible legs, the one nearest the middle
 
-        int32_t c = p;
-        if (nd != d) {
-          if (!(atStart && a.branch)) c += kBend;
-          if (nd >= 2 && facing) c += std::abs(X[ix] - mid) / 2;                    // of the possible legs, the one nearest the middle
-          if (atStart && !a.branch) c += kTip;                                      // a wire should leave its pin sideways, not up or down (from a branch point it leaves up or down)
-        }
-        if (isGoal(jx, jy) && nd != natural && !b.branch) c += kBend + kTip;  // ... and arrive the same way
-
-        const int to = (jy * nx + jx) * 4 + nd;
-        if (g[s] + c < g[to]) { g[to] = g[s] + c; prev[to] = s; open.push({ g[to] + h(jx, jy), h(jx, jy), to }); }
+        const int to = local(mx, my) * 4 + nd;
+        if (g[s] + c < g[to]) { g[to] = g[s] + c; prev[to] = s; open.push({ g[to] + h(mx, my), h(mx, my), to }); }
       }
     }
     return {};
   }
 
-  struct Box { Rect core, wide; };                                                  // a thing, and the thing with its margin
-  std::vector<Box> solids;
-  std::vector<Wall> leads, runs, walls;
-  std::vector<Field::Branch> branches;
-  std::vector<int32_t> xs, ys;
+  struct Shape { Rect r; bool hard; };
+  struct LeadShape { P tip, inner; int32_t line; int net; int32_t room, nameW, zone; };
+  std::vector<Shape> shapes;                                                        // what is on the sheet, until Done()
+  std::vector<LeadShape> leads;
+
+  int nx = 0, ny = 0, gx = 0, gy = 0;                                               // the grid: nx * ny points, the first one is at (gx, gy) * kGrid
+  std::vector<uint8_t> node, right, down;                                           // per point: kHard / kSoft = a thing is there; per piece to the right / downwards of a point: a thing is in the way
+  std::vector<uint8_t> arms;                                                        // per point: the ways wires of nets that are placed already leave it (1 << Dir)
+  std::vector<int16_t> keep1, keep2;                                                // per point: the net(s) whose pin it is in front of, -1 none
 };
 
 };

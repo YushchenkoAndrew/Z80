@@ -1,8 +1,8 @@
 { pkgs ? import <nixpkgs> { } }:
 
 pkgs.mkShell {
-  nativeBuildInputs = with pkgs; [ gnumake gcc emscripten pkg-config gdb tree bear clang-tools ];
-  buildInputs = with pkgs; [ libX11 libGL libpng alsa-lib lua5_4 ]; # Everything -lX11 -lGL -lpng -lasound -llua needs
+  nativeBuildInputs = with pkgs; [ gnumake gcc emscripten pkg-config gdb tree bear clang-tools lua-language-server ]; 
+  buildInputs = with pkgs; [ libX11 libGL libpng alsa-lib lua5_4 ];
 
   shellHook = ''
     # nixpkgs ships emscripten's port cache read-only in /nix/store, but em++
