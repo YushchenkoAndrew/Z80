@@ -1,0 +1,90 @@
+#include "inc/print.zh"
+// float_16t (IEEE binary16 in HL): operators, conversions, parameters in HL / DE / BC, arrays, math functions
+//> 700
+//> -100
+//> 1200
+//> 75
+//> -300
+//> 150
+//> -425
+//> 250
+//> 650
+//> 1
+//> 0
+//> 1
+//> 1
+//> 1
+//> 0
+//> 2000
+//> -7500
+//> -2
+//> 200
+//> 375
+//> 400
+//> 200
+//> -425
+//> 950
+//> 4
+//> 425
+//> 400
+//> 200
+//> 300
+//> 1
+//> 0
+//> 1
+//> 1
+//> 4
+float_16t g16 = 1.5;
+float_16t arr[3] = { 0.5, 2.0, -4.25 };
+
+void show16(float_16t x) { ps((int16_t)(x * 100.0h)); }
+float_16t tri(float_16t a, float_16t b, float_16t c) { return a * b + c; }
+
+void main() {
+  float_16t a = 3.0, b = 4.0;
+  show16(a + b);
+  show16(a - b);
+  show16(a * b);
+  show16(a / b);
+  show16(-a);
+  show16(g16);
+  show16(arr[2]);
+  show16(arr[0] + arr[1]);
+  show16(tri(2.0, 3.0, 0.5));
+  pu(a < b); pu(a > b); pu(a == 3.0); pu(a != b); pu(a <= 3); pu(a >= b);
+
+  uint8_t u = 200; int16_t n = -300;
+  show16(u / 10.0);
+  show16((float_16t)n * 0.25);
+  float_16t neg = -2.75, big = 200.9;
+  ps((int16_t)neg);
+  pu((uint8_t)big);
+
+  float_16t c = a;
+  c += 1; c *= 2; c -= 0.5; c /= 2;
+  show16(c);
+  show16(a > b ? a : b);
+
+  float_16t* p = &arr[1];
+  show16(*p);
+  show16(p[1]);
+  *p = 9.5;
+  show16(arr[1]);
+  uint8_t cnt = 0;
+  for (float_16t x = 0; x < 2; x += 0.5) cnt++;
+  pu(cnt);
+
+  float_24t w = 1.25;
+  show16(a + w);                                      // float_24t arithmetic, narrowed into the parameter
+  show16(f16_sqrt(16.0));
+  show16(f16_floor(2.75));
+  show16(f16_round(2.5));
+  float_16t big2 = 60000.0;
+  pu(big2 * 2.0 > 65504.0);                          // overflow gives infinity
+  float_16t z = 0;
+  pu(z ? 1 : 0);
+  pu(!z);
+  float_16t nz = -z;
+  pu(nz == 0.0);
+  pu(sizeof(float_16t) + sizeof(float_24t) + sizeof(arr) - 6 - 1);   // 2 + 3 + 6 - 6 - 1
+}

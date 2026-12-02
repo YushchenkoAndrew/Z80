@@ -1,0 +1,61 @@
+#include "inc/print.zh"
+//> 479
+//> 540
+//> 842
+//> 1107
+//> 2356
+//> 2718
+//> 11313
+//> 2302
+//> 3321
+//> -301
+//> 1414
+//> 37
+//> 5000
+//> 1500
+//> -1500
+//> -3000
+//> 2000
+//> 24000
+//> 1414
+//> -506
+//> 1000
+//> 8
+//> 73
+//> 46
+//> 320
+//> 500
+// math functions on float_24t / float_16t (lib/MATH.z80 pulls in only what is called)
+void show(float_24t x) { ps((int16_t)(x * 1000.0)); }
+void show16(float_16t x) { ps((int16_t)(x * 10.0h)); }
+
+void main() {
+  show(sin(0.5));          // 479
+  show(cos(1.0));          // 540
+  show(tan(0.7));          // 842
+  show(atan(2.0));         // 1107
+  show(atan2(1.0, -1.0));  // 2356
+  show(exp(1.0));          // 2718
+  show(exp2(3.5));         // 11313
+  show(log(10.0));         // 2302
+  show(log2(10.0));        // 3321
+  show(log10(0.5));        // -301
+  show(pow(2.0, 0.5));     // 1414
+  show(pow(9.0, -1.5));    // 37
+  show(hypot(3.0, 4.0));   // 5000
+  show(fmod(10.5, 3.0));   // 1500
+  show(fmod(-10.5, 3.0));  // -1500
+  show(fmin(2.0, -3.0));   // -3000
+  show(fmax(2.0, -3.0));   // 2000
+  show(ldexp(1.5, 4));     // 24000
+  show(sqrt(2.0));         // 1414
+  show(sin(100.0));        // -506
+  float_24t t = 0.25;
+  t = sin(t) * sin(t) + cos(t) * cos(t);
+  show(t);                 // 1000
+  show16(f16_sin(1.0h));   // 8
+  show16(f16_exp(2.0h));   // 73
+  show16(f16_ln(100.0h));  // 46
+  show16(f16_pow(2.0h, 5.0h));   // 320
+  show16(f16_hypot(30.0h, 40.0h)); // 500
+}

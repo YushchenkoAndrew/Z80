@@ -171,7 +171,7 @@ def main():
     seed0 = int(a[a.index("-s") + 1]) if "-s" in a else 1
     asm = a[a.index("--asm") + 1] if "--asm" in a else os.environ.get("ZAZY_ASM", "/home/claude/work/harness/zasm")
     work = tempfile.mkdtemp(prefix="zazy-fuzz-")
-    shutil.copytree(os.path.join(ROOT, "tests", "fixtures", "lib"), os.path.join(work, "lib"))
+    shutil.copytree(os.path.join(ROOT, "tests", "fixtures"), work, dirs_exist_ok=True)
     bad = 0
     for seed in range(seed0, seed0 + n):
         src, want = (program8 if "--w8" in a else program)(seed)

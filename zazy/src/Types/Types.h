@@ -24,11 +24,11 @@ struct StructDef {
 };
 
 /**
- * Only the types the Z80 is happy with: void, 8/16 bit integers, pointers, arrays, structs.
+ * Only the types the Z80 is happy with: void, 8/16 bit integers, float_16t / float_24t, pointers, arrays, structs.
  * Structs are packed (no padding), pointers are 16 bit.
  */
 struct Type {
-  enum Kind { VOID, U8, I8, U16, I16, PTR, ARRAY, STRUCT, FUNC };
+  enum Kind { VOID, U8, I8, U16, I16, PTR, ARRAY, STRUCT, FUNC, F16, F24 };
 
   Kind kind = VOID;
   Type* base = nullptr;          // PTR: pointee, ARRAY: element, FUNC: return type
@@ -43,13 +43,15 @@ struct Type {
   bool isArray()   const { return kind == ARRAY; }
   bool isStruct()  const { return kind == STRUCT; }
   bool isFunc()    const { return kind == FUNC; }
-  bool isScalar()  const { return isInt() || isPtr(); }
+  bool isFloat()   const { return kind == F16 || kind == F24; }
+  bool isScalar()  const { return isInt() || isPtr() || isFloat(); }
   bool isSigned()  const { return kind == I8 || kind == I16; }
 
   uint32_t size() const {
     switch (kind) {
       case U8: case I8: return 1;
-      case U16: case I16: case PTR: return 2;
+      case U16: case I16: case PTR: case F16: return 2;
+      case F24: return 3;
       case ARRAY: return count * base->size();
       case STRUCT: return sdef->size;
       default: return 0;
@@ -57,7 +59,8 @@ struct Type {
   }
 
   // width of a scalar value in bytes (pointers are words)
-  uint32_t width() const { return size() == 1 ? 1 : 2; }
+  // (a float_24t has width 3: it lives in A:HL, nothing that moves words may touch it)
+  uint32_t width() const { return size() == 1 ? 1 : size() == 3 ? 3 : 2; }
 };
 
 namespace Types {
@@ -77,6 +80,8 @@ inline Type* U8()   { return prim(Type::U8); }
 inline Type* I8()   { return prim(Type::I8); }
 inline Type* U16()  { return prim(Type::U16); }
 inline Type* I16()  { return prim(Type::I16); }
+inline Type* F16()  { return prim(Type::F16); }
+inline Type* F24()  { return prim(Type::F24); }
 
 inline Type* ptr(Type* to, bool constPointee = false) {
   Type* t = make(Type::PTR); t->base = to; t->isConst = constPointee; return t;
@@ -138,6 +143,8 @@ inline std::string str(const Type* t) {
     case Type::I8:   return "int8_t";
     case Type::U16:  return "uint16_t";
     case Type::I16:  return "int16_t";
+    case Type::F16:  return "float_16t";
+    case Type::F24:  return "float_24t";
     case Type::PTR:  return std::string(t->isConst ? "const " : "") + str(t->base) + "*";
     case Type::ARRAY: return str(t->base) + "[" + (t->count ? std::to_string(t->count) : "") + "]";
     case Type::STRUCT: return "struct " + t->sdef->tag;

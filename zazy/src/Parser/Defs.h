@@ -119,6 +119,8 @@ public:
   int32_t cv = 0;
   bool typedConst = false;   // constant with an explicit type (cast): does not adopt the type of the other operand
   bool exact = true;         // false: narrow arithmetic that may overflow its width (see Sema::needFull)
+  bool fconst = false;       // folded float constant (type float_16t / float_24t), value in fv (already rounded to the type).
+  double fv = 0;             //   A float_16t constant is also isConst with cv = its 16 bit pattern, a float_24t one is not isConst.
 };
 
 class Statement {

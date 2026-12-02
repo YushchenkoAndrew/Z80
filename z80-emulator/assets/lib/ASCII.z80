@@ -1,3 +1,5 @@
+IFNDEF ASCII_H
+DEFINE ASCII_H
 
 BACKSPACE    EQU 0x7F
 END_OF_TXT   EQU 0x03 ;; aka Ctrl+C
@@ -13,3 +15,5 @@ SLASH        EQU 0x2F ;; aka '/'
 ;; LCD ASCII
 ARROW_RIGHT  EQU 0x10 ;; Same like this ">" but filled
 ARROW_LEFT   EQU 0x11 ;; Same like this "<" but filled
+
+ENDIF

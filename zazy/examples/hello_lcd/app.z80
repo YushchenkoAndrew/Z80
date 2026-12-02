@@ -1,15 +1,13 @@
-;; configuration + libraries that Init.z80 needs (written once, shared by every zazy program)
+;; configuration + libraries that INIT.z80 needs (written once, shared by every zazy program)
+;; INIT.z80 itself includes ASCII, DEFS, LCD, TIMER, KEYBOARD and EVENT_LOOP (all of them have include guards).
+INCLUDE "../../lib/DEFS.z80"
 ALLOWED_INTERUPTS EQU IM_RTC
-INCLUDE "../../lib/EventLoop.z80"
-INCLUDE "../../lib/Lcd.z80"
-INCLUDE "../../lib/Timer.z80"
-INCLUDE "../../lib/Utils.z80"
-INCLUDE "../../lib/Hex.z80"
-INCLUDE "../../lib/utils/String.z80"
-INCLUDE "../../lib/utils/Adapter.z80"
+INCLUDE "../../lib/HEX.z80"
+INCLUDE "../../src/lib/Utils.z80"
+INCLUDE "../../src/lib/String.z80"
+INCLUDE "../../src/lib/Adapter.z80"
 _RTC_INIT:
   RET
-;; Init.z80 hooks that a zazy program does not use (replace by INCLUDE of Keyboard.z80 / FileSystem.z80)
-_FS_EXEC:
-@SCAN_CODE_IM:
-  RET
+;; INIT.z80 hook that a zazy program does not use (replace by INCLUDE of RTC.z80).
+;; Do NOT define _SCAN_CODE_INIT / @SCAN_CODE_IM here: INIT.z80 includes KEYBOARD.z80 itself and the
+;; assembler silently lets the later duplicate label win.

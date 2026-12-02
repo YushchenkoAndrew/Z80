@@ -1,0 +1,511 @@
+;; ==============================================================================================
+;; KEYBOARD: PS/2 keyboard (scan code set 2) --> key state table --> ASCII --> stdin
+;;
+;;   PS/2 --> IM_KEYBOARD --> RST38 --> @SCAN_CODE_IM            IN (KEYBOARD_PORT): 0xE0 = extended prefix (skipped)
+;;                                         |                                          0xF0 = "next code is a release"
+;;                                         |                                          anything else = a scan code
+;;                                         +--> SCAN_KEY_STATE[scan code]   one byte per key (0x4100, 256 bytes)
+;;                                         |       bits 1..0: 00 up   01 just pressed   10 held (auto repeat)
+;;                                         |       bit 2:     flips on every new press (Caps Lock uses it as its lock flag)
+;;                                         |       PTR_KEY_RELEASE remembers the last code to recognise a release
+;;                                         +--> on press: @SCAN_CODE_ASCII --> char --> _ACK_STDIN   (not 0 = printable)
+;;
+;;
+;; STDIN: a ring buffer between the keyboard interrupt (producer) and a "listener" task (consumer)
+;;
+;;   keyboard IRQ                                            event loop (normal context)
+;;   @SCAN_CODE_IM -> _ACK_STDIN --writes--> STDIN_BUF --reads--> @STDIN_GET <-- listener task
+;;                         |                                                        ^
+;;                         +-- @STDIN_WAKE -> _EVENT_PUSH(@STDIN_DISPATCH) ---------+  (jumps to the listener)
+;;
+;;
+;;   @SCAN_CODE_ASCII: scan code --> index in .SCAN_CODE_ASCII_VEC_ST --> one of 5 tables with the same index:
+;;       Ctrl pressed          .NON_PRINTABLE_VEC_ST  (Ctrl+C = 0x03, Ctrl+L = 0x0C ...)
+;;       Ctrl + Shift          .CTRL_SHIFT_VEC_ST     (Ctrl+Shift+C = 0x83: Ctrl code + 0x80 for letters)
+;;       Shift xor Caps Lock   .UPPERCASE_VEC_ST      (Caps Lock only changes letters)
+;;       otherwise             .LOWERCASE_VEC_ST
+;;   modifiers are ordinary keys in the state table: KEY_SHIFT (0x12), KEY_SHIFT_R (0x59), KEY_CTRL (0x14), KEY_CAPS_LOCK (0x58)
+;;   @IS_KEY_PRESSED(A = state byte) --> Z when the key is down (01 or 10).  A program that only needs to know whether a key is
+;;   down (a game) can read SCAN_KEY_STATE + scan code directly, no listener needed.
+;;
+;;   _SCAN_CODE_INIT: all keys up + _STDIN_INIT.      The stdin part (ring buffer, listener) is described below.
+;; ==============================================================================================
+ 
+
+IFNDEF KEYBOARD_H
+DEFINE KEYBOARD_H
+
+
+;;
+;; Example:
+;;  CALL _SCAN_CODE_INIT
+;;
+;; func SCAN_CODE_INIT() -> void;
+;;   reg A  -- unaffected
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- unaffected
+_SCAN_CODE_INIT:
+  PUSH HL     ; Save HL reg in stack
+  PUSH BC     ; Save BC reg in stack
+  PUSH AF     ; Save Acc & flags
+  LD B, 0     ; Set cnt to the max val aka 256
+  LD HL, SCAN_KEY_STATE ;; Load scan code mapper area
+_SCAN_CODE_INIT_lp:
+  LD (HL), 0  ; Set key state to NULL
+  INC HL      ; Go to the next addr
+  DJNZ _SCAN_CODE_INIT_lp-$
+  XOR A       ; Acc = 0
+  LD (PTR_STDIN_BUF_BGN), A ; Head index = 0
+  LD (PTR_STDIN_BUF_END), A ; Tail index = 0, head == tail means the buffer is empty
+  LD (PTR_STDIN_PENDING), A ; No wake-up task is waiting in the event queue
+  LD HL, @STDIN_ECHO ; Default listener: print every typed char (what the keyboard used to do itself)
+  LD (PTR_STDIN_LISTENER), HL ; Install it
+  POP AF      ; Restore Acc & flags
+  POP BC      ; Restore reg BC
+  POP HL      ; Restore reg HL
+  RET
+
+;;
+;; Example:
+;;  LD A, 0x0E
+;;  CALL @IS_KEY_PRESSED
+;;
+;; proc IS_KEY_PRESSED() -> reg F(Z);
+;;   reg A  -- as defined
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- unaffected
+@IS_KEY_PRESSED:
+  AND 0x03    ; Get only state mask
+  DEC A       ; Check if shift key has stat pressed
+  RET Z       ; Return if state is 001
+  DEC A       ; Check if shift key has stat hold
+  RET         ; Return if state is 010
+
+;;
+;; Is the left or the right Shift key down?
+;;
+;; Example:
+;;  CALL @IS_SHIFT_PRESSED
+;;  JR Z, shift_is_down
+;;
+;; proc IS_SHIFT_PRESSED() -> reg F(Z);
+;;   reg A  -- destroyed
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- unaffected
+@IS_SHIFT_PRESSED:
+  LD A, (KEY_SHIFT) ; Acc = state of the left Shift key
+  CALL @IS_KEY_PRESSED ; Z = the left Shift key is down
+  RET Z       ; It is down: done, Z is set
+  LD A, (KEY_SHIFT_R) ; Acc = state of the right Shift key (PS/2 set 2: its own scan code, 0x59)
+  JR @IS_KEY_PRESSED-$; Z = the right Shift key is down, its RET returns to our caller
+
+;;
+;; Example:
+;;  LD A, 0x0E
+;;  CALL @SCAN_CODE_ASCII
+;;
+;; proc SCAN_CODE_ASCII() -> reg A;
+;;   reg A  -- as defined
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- unaffected
+@SCAN_CODE_ASCII:
+  PUSH HL     ; Save HL reg in stack
+  PUSH BC     ; Save BC reg in stack
+  LD BC, SCAN_CODE_ASCII_VEC_SIZE; Get vector size
+  LD HL, .SCAN_CODE_ASCII_VEC_ST
+  PUSH HL     ; Save scan code vector ptr
+  CPIR        ; Find index in SCAN_CODE_ASCII, Z = found
+  POP BC      ; Restore scan code vector ptr to reg BC
+  ; JP PO, @SCAN_CODE_ASCII_bg
+  JR Z, @SCAN_CODE_ASCII_bg-$
+  XOR A       ; Reset Acc
+  JR @SCAN_CODE_ASCII_esc-$
+
+@SCAN_CODE_ASCII_bg:
+  DEC HL      ; CPIR leaves HL one past the match
+  XOR A       ; Reset Acc & flags
+  SBC HL, BC  ; Get offset from the start of vector
+  LD BC, .SCAN_CODE_ASCII_VEC_ED
+  ADD HL, BC  ; Add offset to then of scan code vec
+  LD A, (KEY_CTRL) ; Get ctrl status
+  CALL @IS_KEY_PRESSED;Check if ctrl key is pressed, Z = down
+  JR NZ, @SCAN_CODE_ASCII_no_ctrl-$ ; Ctrl is up: a normal key, go on with Shift / Caps Lock
+  CALL @IS_SHIFT_PRESSED ; Ctrl is down: is a Shift key down as well? Z = yes
+  JR NZ, @SCAN_CODE_ASCII_char-$ ; Ctrl only: HL already points into the Ctrl table
+  LD BC, SCAN_CODE_ASCII_VEC_SIZE ; Ctrl + Shift: BC = vector size, aka vector step
+  ADD HL, BC  ; Skip the Ctrl table, HL -> LOWERCASE table
+  ADD HL, BC  ; Skip the LOWERCASE table, HL -> UPPERCASE table
+  ADD HL, BC  ; Skip the UPPERCASE table, HL -> CTRL + SHIFT table
+  JR @SCAN_CODE_ASCII_char-$ ; Read the char from it
+@SCAN_CODE_ASCII_no_ctrl:
+
+  LD A, (KEY_CAPS_LOCK) ; Get caps lock status
+  BIT 2, A    ; Lock flag (bit 2), also valid while the Caps Lock key itself is still down. Z = not locked
+  LD A, 0xFF  ; Set all bits in Acc (flags are kept)
+  JR NZ, @SCAN_CODE_ASCII_caps_lock_esc-$ ; Locked: Acc = 0xFF
+  XOR A       ; Not locked: Acc = 0
+@SCAN_CODE_ASCII_caps_lock_esc:
+  LD B, A     ; Save state of caps lock to reg B
+  OR A        ; Caps lock only affects letters
+  JR Z, @SCAN_CODE_ASCII_caps_done-$
+  PUSH HL
+  LD BC, SCAN_CODE_ASCII_VEC_SIZE
+  ADD HL, BC  ; HL -> lowercase char of this key
+  LD A, (HL)
+  POP HL
+  AND 0xDF    ; Fold to upper case
+  SUB "A"
+  CP 26       ; Carry set if char was a letter
+  LD B, 0xFF
+  JR C, @SCAN_CODE_ASCII_caps_done-$
+  LD B, 0     ; Not a letter -> caps lock has no effect
+@SCAN_CODE_ASCII_caps_done:
+
+  CALL @IS_SHIFT_PRESSED ; Check if the left or the right shift key is pressed, Z = down
+  LD A, 0xFF  ; Set all bits in Acc (flags are kept)
+  JR Z, @SCAN_CODE_ASCII_shift_esc-$
+  XOR A       ; Reset Acc
+@SCAN_CODE_ASCII_shift_esc:
+  XOR B       ; Invert shift operation with caps lock
+  LD BC, SCAN_CODE_ASCII_VEC_SIZE; Get vector size, aka vector step
+  JR Z, @SCAN_CODE_ASCII_lw-$
+
+  ADD HL, BC  ; Add vector offset, aka go to the next vector
+@SCAN_CODE_ASCII_lw:
+  ADD HL, BC  ; Add vector offset, aka go to the next vector
+@SCAN_CODE_ASCII_char:
+  LD A, (HL)  ; Get ASCII char
+
+@SCAN_CODE_ASCII_esc:
+  POP BC      ; Restore BC reg
+  POP HL      ; Restore HL reg
+  RET
+
+;;
+;; Example:
+;;  IN A, (0x30) ; Reset RS-Trigger (Reset Initerrupt)
+;;  CALL @SCAN_CODE_IM
+;;
+;;  States
+;;  000 - NULL
+;;  001 - PRESSED
+;;  010 - HOLD
+;;  011 - RELEASED
+;;
+;; proc SCAN_CODE_IM(...regs) -> void;
+;;   reg A  -- as defined
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- unaffected
+@SCAN_CODE_IM:
+  IN A, (KEYBOARD_PORT); Read keyboard scan code
+  CP 0xE0     ; Check if key is an alternative key
+  RET Z       ; If so then just exit
+  PUSH HL     ; Save HL reg in stack
+  PUSH BC     ; Save BC reg in stack
+  LD C, A     ; Save in reg C scan code
+  CP 0xF0     ; Check if key is been released
+  JR Z, @SCAN_CODE_IM_esc-$
+
+  LD B, 0     ; Reset high byte reg
+  LD HL, SCAN_KEY_STATE ;; Load scan code mapper area
+  ADD HL, BC  ; Calc offset of the key
+  LD A, (HL)  ; Get prev state of key
+  AND 0x03    ; Set flag Z if empty (state 000 = NULL)
+  LD B, 0b101 ; Set state PRESSED if curr == 000
+  JR Z, @SCAN_CODE_cmp_st-$
+  DEC A       ; Check if state is 001 = Pressed, flag Z will be set
+  LD B, 0b010 ; Set state HOLD if curr == 001 (no lock toggle on auto-repeat)
+  JR Z, @SCAN_CODE_cmp_st-$
+  LD B, 0b010 ; Set state HOLD if state is 010 = Hold (no lock toggle on auto-repeat)
+
+@SCAN_CODE_cmp_st:
+  LD A, (PTR_KEY_RELEASE); Get prev value from ptr
+  CP 0xF0     ; Check if key is been released
+  JR Z, @SCAN_CODE_st_rels-$
+
+  PUSH HL     ; Save HL reg in stack
+  LD A, C     ; Restore scan code to reg A
+  CALL @SCAN_CODE_ASCII
+  OR A        ; Check if ASCII was found
+  JR Z, @SCAN_CODE_cmp_buf_esc-$
+  CALL _ACK_STDIN; Put the char in the STDIN buffer & wake the listener (echo is the listener's job)
+@SCAN_CODE_cmp_buf_esc:
+  POP HL      ; Restore HL reg
+  JR @SCAN_CODE_nxt_st-$
+
+@SCAN_CODE_st_rels:
+  LD B, 0b000 ; Set state RELEASED if curr == 001 AND prev scan code == 0xF0
+@SCAN_CODE_nxt_st:
+  LD A, (HL)  ; Get prev state of key
+  AND 0xFC    ; Get non state bytes
+  XOR B        ; Add curr state to the mask & Invert lock flag
+  LD (HL), A  ; Save key state
+
+@SCAN_CODE_IM_esc:
+  LD A, C     ; Restore from scan code from reg C
+  LD (PTR_KEY_RELEASE), A ; Save curr key in prev ptr
+
+  POP BC      ; Restore BC reg
+  POP HL      ; Restore HL reg
+  RET
+
+;;
+;; Called from the keyboard interrupt (@SCAN_CODE_IM) for every printable key.
+;;
+;; Example:
+;;  LD A, 't'
+;;  CALL _ACK_STDIN; Append 't' to stdin & wake the listener
+;;
+;; func ACK_STDIN() -> void;
+;;   reg A  -- unaffected
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- unaffected
+_ACK_STDIN:
+  PUSH AF     ; Save Acc & flags
+  PUSH BC     ; Save reg BC
+  PUSH HL     ; Save reg HL
+  LD C, A     ; Keep the char in reg C
+  LD A, (PTR_STDIN_BUF_END) ; Acc = tail index, the slot for the new char
+  LD B, A     ; Keep the tail index in reg B
+  INC A       ; Acc = tail index after the new char (wraps 255 -> 0)
+  LD HL, PTR_STDIN_BUF_BGN ; HL -> head index
+  CP (HL)     ; Would the tail catch up with the head?
+  JR Z, _ACK_STDIN_esc-$ ; Yes: the buffer is full, drop the char
+  LD HL, STDIN_BUF ; HL -> start of the stdin page (page aligned, so only L is the index)
+  LD L, B     ; HL -> the free slot
+  LD (HL), C  ; 1) store the char first ...
+  LD (PTR_STDIN_BUF_END), A ; 2) ... then publish it by moving the tail (Acc = new tail)
+  CALL @STDIN_WAKE ; Ask the event loop to run the listener
+_ACK_STDIN_esc:
+  POP HL      ; Restore reg HL
+  POP BC      ; Restore reg BC
+  POP AF      ; Restore Acc & flags
+  RET
+
+;;
+;; Queue @STDIN_DISPATCH unless that was already done or nobody listens.
+;; Safe to call from the interrupt and from normal code.
+;;
+;; Example:
+;;  CALL @STDIN_WAKE
+;;
+;; proc STDIN_WAKE() -> void;
+;;   reg A  -- unaffected
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- unaffected
+@STDIN_WAKE:
+  PUSH AF     ; Save Acc & flags
+  PUSH HL     ; Save reg HL
+  LD A, (PTR_STDIN_PENDING) ; Is a wake-up task already waiting?
+  OR A        ; Set flag Z if not
+  JR NZ, @STDIN_WAKE_esc-$ ; Yes: it will drain the new char too
+  LD HL, (PTR_STDIN_LISTENER) ; HL = installed listener
+  LD A, H     ; Acc = high byte
+  OR L        ; Z if the listener address is 0
+  JR Z, @STDIN_WAKE_esc-$ ; Nobody listens: leave the chars in the buffer
+  LD HL, @STDIN_DISPATCH ; The task that will jump to the listener
+  LD A, EVENT_PRIO_IO ; Input is an I/O task
+  CALL _EVENT_PUSH ; Add it to the event queue, carry = queue is full
+  JR C, @STDIN_WAKE_esc-$ ; Queue is full: leave pending clear so that the next char tries again
+  LD A, 1     ; Remember that the wake-up is queued
+  LD (PTR_STDIN_PENDING), A ; Save it
+@STDIN_WAKE_esc:
+  POP HL      ; Restore reg HL
+  POP AF      ; Restore Acc & flags
+  RET
+
+;;
+;; Event loop task, queued by @STDIN_WAKE. Jumps to the listener, which returns to the event loop.
+;;
+;; proc STDIN_DISPATCH() -> void;
+@STDIN_DISPATCH:
+  XOR A       ; Acc = 0
+  LD (PTR_STDIN_PENDING), A ; Clear first: a char that arrives while the listener runs queues us again
+  LD HL, (PTR_STDIN_LISTENER) ; HL = listener installed right now
+  LD A, H     ; Acc = high byte
+  OR L        ; Z if there is no listener any more
+  RET Z       ; Nobody listens, back to the event loop
+  JP (HL)     ; Run the listener, its RET goes back to the event loop
+
+;;
+;; The default listener: print every char on the LCD. Replace it with @STDIN_LISTEN.
+;;
+;; proc STDIN_ECHO() -> void;
+@STDIN_ECHO:
+  CALL @STDIN_GET ; Acc = next char, carry = there was one
+  RET NC      ; Buffer is empty: back to the event loop
+  RST 0x10    ; Show the char
+  JR @STDIN_ECHO-$ ; Next char
+
+
+;;
+;; Install the task that gets the typed chars. Chars that are already waiting wake it at once.
+;;
+;; Example:
+;;  LD HL, SHELL_INPUT; The listener, a task that drains stdin and RETs
+;;  CALL @STDIN_LISTEN
+;;  ; DE = the previous listener, keep it to restore it when the program ends:
+;;  LD HL, 0    ; or  EX DE, HL  to bring the old one back
+;;  CALL @STDIN_LISTEN
+;;
+;; proc STDIN_LISTEN(reg HL) -> reg DE;
+;;   reg A  -- destroyed
+;;   reg BC -- unaffected
+;;   reg DE -- the previous listener (0 = there was none)
+;;   reg HL -- destroyed
+@STDIN_LISTEN:
+  CALL _INTR_LOCK ; The interrupt must not look at the listener while it changes
+  PUSH HL     ; Save the new listener
+  LD HL, (PTR_STDIN_LISTENER) ; HL = the old listener
+  EX DE, HL   ; DE = the old listener (the result)
+  POP HL      ; HL = the new listener
+  LD (PTR_STDIN_LISTENER), HL ; Install it
+  LD HL, PTR_STDIN_BUF_BGN ; HL -> head index
+  LD A, (PTR_STDIN_BUF_END) ; Acc = tail index
+  CP (HL)     ; Is something waiting (type-ahead)?
+  CALL NZ, @STDIN_WAKE ; Yes: let the new listener have it (does nothing if the new listener is 0)
+  CALL _INTR_UNLOCK ; Allow the interrupt again
+  RET
+
+;;
+;; Take the oldest char out of the buffer, never waits.
+;;
+;; Example:
+;;  CALL @STDIN_GET
+;;  RET NC      ; Nothing there
+;;  CP LINE_FEED; Acc = the char
+;;
+;; proc STDIN_GET() -> reg A, reg F(C);
+;;   reg A  -- char if carry is set, 0 if the buffer was empty (a NUL is never typed)
+;;   reg F  -- carry set = got a char, carry clear = empty. Do NOT test Z, INC can set it.
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- unaffected
+@STDIN_GET:
+  PUSH HL     ; Save reg HL
+  LD A, (PTR_STDIN_BUF_END) ; Acc = tail index
+  LD HL, PTR_STDIN_BUF_BGN ; HL -> head index
+  CP (HL)     ; Tail == head?
+  JR Z, @STDIN_GET_none-$ ; Yes: empty
+  LD A, (HL)  ; Acc = head index, the oldest char
+  INC (HL)    ; Consume it: move the head on (wraps 255 -> 0), only the consumer writes it
+  LD HL, STDIN_BUF ; HL -> start of the stdin page
+  LD L, A     ; HL -> the oldest char
+  LD A, (HL)  ; Acc = the char
+  SCF         ; Carry = got a char
+  POP HL      ; Restore reg HL
+  RET
+@STDIN_GET_none:
+  XOR A       ; Acc = 0, carry clear
+  POP HL      ; Restore reg HL
+  RET
+
+;;
+;; Look at the oldest char without removing it.
+;;
+;; proc STDIN_PEEK() -> reg A, reg F(C);
+;;   reg A  -- char if carry is set, 0 if the buffer is empty
+;;   reg F  -- carry set = there is a char
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- unaffected
+@STDIN_PEEK:
+  PUSH HL     ; Save reg HL
+  LD A, (PTR_STDIN_BUF_END) ; Acc = tail index
+  LD HL, PTR_STDIN_BUF_BGN ; HL -> head index
+  CP (HL)     ; Tail == head?
+  JR Z, @STDIN_GET_none-$ ; Yes: empty (shares the exit of @STDIN_GET)
+  LD A, (HL)  ; Acc = head index
+  LD HL, STDIN_BUF ; HL -> start of the stdin page
+  LD L, A     ; HL -> the oldest char
+  LD A, (HL)  ; Acc = the char, the head stays where it is
+  SCF         ; Carry = there is a char
+  POP HL      ; Restore reg HL
+  RET
+
+;;
+;; How many chars are waiting.
+;;
+;; proc STDIN_COUNT() -> reg A;
+;;   reg A  -- 0 .. 255, flag Z is set when the buffer is empty
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- unaffected
+@STDIN_COUNT:
+  PUSH HL     ; Save reg HL
+  LD HL, PTR_STDIN_BUF_BGN ; HL -> head index
+  LD A, (PTR_STDIN_BUF_END) ; Acc = tail index
+  SUB (HL)    ; Acc = tail - head (modulo 256) = amount of chars, Z if none
+  POP HL      ; Restore reg HL (POP keeps the flags)
+  RET
+
+;;
+;; Throw away everything that is waiting (Ctrl-C, "clear input").
+;;
+;; proc STDIN_FLUSH() -> void;
+;;   reg A  -- unaffected
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- unaffected
+@STDIN_FLUSH:
+  PUSH AF     ; Save Acc & flags
+  LD A, (PTR_STDIN_BUF_END) ; Acc = tail index
+  LD (PTR_STDIN_BUF_BGN), A ; Head = tail, the consumer is the only writer of the head, so this is safe
+  POP AF      ; Restore Acc & flags
+  RET
+
+
+;; Variables
+SCAN_CODE_ASCII_VEC_SIZE        EQU  .SCAN_CODE_ASCII_VEC_ED-.SCAN_CODE_ASCII_VEC_ST
+
+;; Keys alias
+KEY_SHIFT          EQU SCAN_KEY_STATE + 0x12
+KEY_SHIFT_R        EQU SCAN_KEY_STATE + 0x59 ; Right Shift has its own scan code
+KEY_CTRL           EQU SCAN_KEY_STATE + 0x14
+KEY_CAPS_LOCK      EQU SCAN_KEY_STATE + 0x58 ; PS/2 set 2: Caps Lock = 0x58
+
+
+.SCAN_CODE_ASCII_VEC_ST:
+  db 0x0E, 0x16, 0x1E, 0x26, 0x25, 0x2E, 0x36, 0x3D, 0x3E, 0x46, 0x45
+  db 0x4E, 0x55, 0x15, 0x1D, 0x24, 0x2D, 0x2C, 0x35, 0x3C, 0x43, 0x44
+  db 0x4D, 0x54, 0x5B, 0x5D, 0x1C, 0x1B, 0x23, 0x2B, 0x34, 0x33, 0x3B
+  db 0x42, 0x4B, 0x4C, 0x1A, 0x22, 0x21, 0x2A, 0x32, 0x31, 0x3A, 0x41
+  db 0x49, 0x4A, 0x29, 0x0D, 0x52, 0x5A, 0x66
+.SCAN_CODE_ASCII_VEC_ED:
+
+.NON_PRINTABLE_VEC_ST:
+  db 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1E, 0x00, 0x00, 0x00, 0x00
+  db 0x1F, 0x00, 0x11, 0x17, 0x05, 0x12, 0x14, 0x19, 0x15, 0x09, 0x0F
+  db 0x10, 0x1B, 0x1D, 0x1C, 0x01, 0x13, 0x04, 0x06, 0x07, 0x08, 0x0A
+  db 0x0B, 0x0C, 0x00, 0x1A, 0x18, 0x03, 0x16, 0x02, 0x0E, 0x0D, 0x00
+  db 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+
+.LOWERCASE_VEC_ST:
+  db "`1234567890-=qwertyuiop[]\asdfghjkl;zxcvbnm,./ ", HORIZ_TAB, SINGLE_QUOTE, LINE_FEED, BACKSPACE
+
+.UPPERCASE_VEC_ST:
+  db "~!@#$%^&*()_+QWERTYUIOP{}|ASDFGHJKL:ZXCVBNM<>? ", HORIZ_TAB, DOUBLE_QUOTE, LINE_FEED, BACKSPACE
+
+; Ctrl + Shift (same index order, must follow the UPPERCASE table): letters = their Ctrl code + 0x80 (Ctrl+Shift+C = 0x83), so a
+; program can tell Ctrl+C from Ctrl+Shift+C. [ \ ] 6 - keep their Ctrl code, Ctrl+Shift+/ (Ctrl+?) = 0x7F, 0 = nothing is typed.
+.CTRL_SHIFT_VEC_ST:
+  db 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1E, 0x00, 0x00, 0x00, 0x00
+  db 0x1F, 0x00, 0x91, 0x97, 0x85, 0x92, 0x94, 0x99, 0x95, 0x89, 0x8F
+  db 0x90, 0x1B, 0x1D, 0x1C, 0x81, 0x93, 0x84, 0x86, 0x87, 0x88, 0x8A
+  db 0x8B, 0x8C, 0x00, 0x9A, 0x98, 0x83, 0x96, 0x82, 0x8E, 0x8D, 0x00
+  db 0x00, 0x7F, 0x00, 0x00, 0x00, 0x00, 0x00
+
+
+INCLUDE "DEFS.z80"
+INCLUDE "ASCII.z80"
+INCLUDE "EVENT_LOOP.z80"
+
+ENDIF
+

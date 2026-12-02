@@ -1,0 +1,15 @@
+// Pulls every math routine into the program so that tools/z80bench can time and check it.
+uint8_t a, b, r8;
+uint16_t w, v, r16;
+int16_t sw, sv, sr;
+void main() {
+  r8  = a * b;          // @ZZ_MUL8
+  r16 = w * v;          // @ZZ_MUL16
+  r16 = a * b;          // @ZZ_MUL8W
+  r16 = w / v;          // @ZZ_DIVU16
+  sr  = sw / sv;        // @ZZ_DIVS16
+  r8  = a / 10;         // @DIV8
+  r16 = w / 10;         // @DIV16x8
+  r8  = a / b;          // @ZZ_DIV8
+  r16 = w / b;          // @ZZ_DIV16x8
+}

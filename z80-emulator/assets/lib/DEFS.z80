@@ -1,0 +1,130 @@
+;; ==============================================================================================
+;; DEFS: names of the hardware (I/O ports, chip-select bits, interrupt bits) and of the RAM map
+;;
+;;   memory                                  I/O ports (IN / OUT)                    interrupt bits
+;;   0x0000 +--------------------+            0x00 LED_PORT / SWITCH_PORT            0x80 IM_KEYBOARD  PS/2 key       <- served first
+;;          | reset + RST vectors|            0x10 HEX_PORT       7-segment display  0x40 IM_RxRDY     UART (unused)
+;;          | (INIT.z80)         |            0x20 PPI_PORT_A     LCD data bus       0x20 IM_TxRDY     UART (unused)
+;;   0x4000 +--------------------+            0x21 PPI_PORT_B     MMU                0x10 IM_RTC       RTC alarm
+;;          | PTR_* variables    |            0x22 PPI_PORT_C     chip selects       0x08 IM_CT1       timer counter 1
+;;   0x40F0 | key buffer, key    |            0x23 PPI_PORT_CTRL                     0x04 IM_CT2       timer counter 2
+;;          | state, stdin, task |            0x30 UART_PORT                         0x02 IM_NONE1     unused
+;;          | queues, file system|            0x40 KEYBOARD_PORT  scan code          0x01 IM_NONE2     unused
+;;          | (one 256 byte page |            0x50 INT_PORT       read: requests (0 = pending)
+;;          | each, see below)   |                                write: allowed irq mask
+;;   0x5FFF | stack (grows down) |            0x80 PIT_PORT_CT0   sound
+;;   0x6000 +--------------------+            0x81 PIT_PORT_CT1   timer 1
+;;          | RTC registers      |            0x82 PIT_PORT_CT2   timer 2
+;;   0x8000 +--------------------+            0x83 PIT_PORT_CTL   mode / control word
+;;          | RAM_ADDR: program  |
+;;          | data (zazy globals)|          PPI port C bits (PPI_CS_*): CS0 sound clock, CS1 timer clock (CT1 + CT2),
+;;          +--------------------+          CSA LCD data mode (RS); PPI_IO_LCD = LCD enable. The others are not used by lib/.
+;;
+;;   PTR_* variables (offsets from PTR_INTR_BYTE = 0x4000, one byte unless noted)
+;;     +0 INTR_BYTE   allowed irq mask        +8 STDIN_BUF_BGN  head index        +17 INPUT_STATE
+;;     +1 INTR_LOCK   _INTR_LOCK nesting      +9 STDIN_BUF_END  tail index        +18 INPUT_FUNC (2)
+;;     +3 HEX_BYTE (2) shown value + working  +11 TEXT_BUFF_BGN                   +20 INPUT_FILE (2)
+;;     +5 LCD_CURSOR  column in the low nibble +12 TEXT_BUFF_END                  +22 STDIN_LISTENER (2)
+;;     +6 PRINTF_RET                          +13 DIR_INODE (2)                   +24 STDIN_PENDING
+;;     +7 PTR_KEY_RELEASE                     +15 FILE_INODE (2)
+;;
+;;   buffers (one 256 byte page each, the owner is the file named in brackets)
+;;     0x40F0 SCAN_KEY_BUF   0x4100 SCAN_KEY_STATE   0x4200 STDIN_BUF (KEYBOARD)     0x4300 TEXT_BUF_MAP (text buffer)
+;;     0x4400 TASK_BUF (EVENT_LOOP)    0x4500 CT1_BUF   0x4600 CT2_BUF (TIMER)
+;;     0x4700 SUPER_BLOCK_MAP   0x4720 INODE_MAP   0x4800 DATA_ZONE_MAP (file system)
+;; ==============================================================================================
+
+
+IFNDEF DEFS_H
+DEFINE DEFS_H
+
+; Variables name
+STACK_ADDR     EQU 0x5FFF
+RAM_ADDR       EQU 0x8000
+RTC_ADDR       EQU 0x6000
+
+LED_PORT       EQU 0x00
+SWITCH_PORT    EQU 0x00
+HEX_PORT       EQU 0x10
+PPI_PORT_A     EQU 0x20
+PPI_PORT_B     EQU 0x21
+PPI_PORT_C     EQU 0x22
+PPI_PORT_CTRL  EQU 0x23
+UART_PORT      EQU 0x30
+KEYBOARD_PORT  EQU 0x40
+INT_PORT       EQU 0x50
+PIT_PORT_CT0   EQU 0x80
+PIT_PORT_CT1   EQU 0x81
+PIT_PORT_CT2   EQU 0x82
+PIT_PORT_CTL   EQU 0x83
+
+PPI_CS_CS0        EQU 0x01
+PPI_CS_CS1        EQU 0x02
+PPI_CS_CSA        EQU 0x04
+PPI_CS_CSW        EQU 0x08
+PPI_CS_CS3        EQU 0x10
+PPI_CS_CS4        EQU 0x20
+PPI_CS_CS5        EQU 0x40
+PPI_CS_CSB        EQU 0x80
+
+PPI_IO_LCD     EQU 0x10
+
+; IO_LCD_EN      EQU 0x03
+; IO_LCD_CMD     EQU 0x01
+
+;;
+;;    INTERRUPTS
+;;
+IM_KEYBOARD   EQU 0x80
+IM_RxRDY      EQU 0x40
+IM_TxRDY      EQU 0x20
+IM_RTC        EQU 0x10
+IM_CT1        EQU 0x08
+IM_CT2        EQU 0x04
+IM_NONE1      EQU 0x02
+IM_NONE2      EQU 0x01
+
+
+;; Static FUNC ptr
+PTR_INTR_BYTE      EQU 0x4000
+PTR_INTR_LOCK      EQU PTR_INTR_BYTE + 1
+; PTR_SYNC_BYTE      EQU PTR_INTR_BYTE + 2; FIXME: Use this byte for something else
+PTR_HEX_BYTE       EQU PTR_INTR_BYTE + 3
+PTR_LCD_CURSOR     EQU PTR_INTR_BYTE + 5
+PTR_PRINTF_RET     EQU PTR_INTR_BYTE + 6
+PTR_KEY_RELEASE    EQU PTR_INTR_BYTE + 7
+PTR_STDIN_BUF_BGN  EQU PTR_INTR_BYTE + 8
+PTR_STDIN_BUF_END  EQU PTR_INTR_BYTE + 9
+PTR_STDIN_LISTENER EQU PTR_INTR_BYTE + 10 ;; 2 bytes, task woken when stdin gets data (0 = nobody)
+PTR_STDIN_PENDING  EQU PTR_INTR_BYTE + 12 ;; 1 when a wake-up task is already waiting in the event queue
+; PTR_STDIN_BUF_IDX  EQU PTR_INTR_BYTE + 10
+PTR_TEXT_BUFF_BGN  EQU PTR_INTR_BYTE + 13
+PTR_TEXT_BUFF_END  EQU PTR_INTR_BYTE + 14
+
+; PTR_DIR_INODE      EQU PTR_INTR_BYTE + 15 ;; 2 bytes
+; PTR_FILE_INODE     EQU PTR_INTR_BYTE + 17 ;; 2 bytes
+
+; PTR_INPUT_STATE    EQU PTR_INTR_BYTE + 19 ;; char '>' | '|'
+; PTR_INPUT_FUNC     EQU PTR_INTR_BYTE + 20 ;; 2 bytes
+; PTR_INPUT_FILE     EQU PTR_INTR_BYTE + 22 ;; 2 bytes
+; PTR_CT1_CONF       EQU PTR_INTR + 14 ;; 3 bytes
+; PTR_CT2_CONF       EQU PTR_INTR + 17 ;; 3 bytes
+
+; Dynamic args
+; PTR_FUNC_ARGS      EQU PTR_ADDR + 8
+
+
+;; Allocated memory
+SCAN_KEY_BUF       EQU 0x40F0  ;; F0h - FFh Keybuffer
+SCAN_KEY_STATE     EQU 0x4100  ;; 00h - FFh scan codes
+STDIN_BUF          EQU 0x4200  ;; 00h - FFh stdin buffer
+TEXT_BUF_MAP       EQU 0x4300  ;; 00h - FFh text buffer
+TASK_BUF           EQU 0x4400  ;; 00h - FFh task buffer
+CT1_BUF            EQU 0x4500  ;; 00h - FFh CT1 task buffer
+CT2_BUF            EQU 0x4600  ;; 00h - FFh CT2 task buffer
+SUPER_BLOCK_MAP    EQU 0x4700  ;; 00h - 1Fh Super block map
+INODE_MAP          EQU 0x4720  ;; 20h - FFh Inode map
+DATA_ZONE_MAP      EQU 0x4800  ;; 00h - FFh Data zone map
+
+
+ENDIF

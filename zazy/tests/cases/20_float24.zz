@@ -1,0 +1,115 @@
+#include "inc/print.zh"
+// float_24t: operators, conversions, comparisons, globals, arrays, structs, parameters, pointers
+//> 700
+//> -100
+//> 1200
+//> 75
+//> -300
+//> 150
+//> -425
+//> 250
+//> 1000
+//> 7
+//> 250
+//> 450
+//> 150
+//> 1
+//> 0
+//> 1
+//> 1
+//> 1
+//> 0
+//> 2000
+//> -7500
+//> -2
+//> 200
+//> 375
+//> 400
+//> 200
+//> -425
+//> 950
+//> 4
+//> 500
+//> 150
+//> 1
+//> 450
+//> 450
+//> 600
+//> 1
+//> 65
+//> 1
+//> 1
+//> 1
+//> 1
+float_24t g = 1.5;
+float_24t garr[3] = { 0.5, 2.0, -4.25 };
+struct P { uint8_t tag; float_24t x; float_24t y; };
+struct P gp = { 7, 1.25, 8.0 };
+
+void show(float_24t x) { ps((int16_t)(x * 100.0)); }
+float_24t half(float_24t x) { return x * 0.5; }
+float_24t add8(float_24t a, uint8_t k) { return a + k; }            // A:HL, E
+float_24t scale(uint16_t n, float_24t x) { return x * n; }          // HL, C:DE
+float_24t sub2(float_24t x, float_24t y) { return x - y; }          // A:HL, C:DE
+uint8_t zero_or_not(float_24t x) { if (x) return 1; return 0; }
+
+void main() {
+  float_24t a = 3.0, b = 4.0;
+  show(a + b);
+  show(a - b);
+  show(a * b);
+  show(a / b);
+  show(-a);
+  show(g);
+  show(garr[2]);
+  show(garr[0] + garr[1]);
+  show(gp.x * gp.y);
+  pu(gp.tag);
+  show(half(5.0));
+  show(add8(1.5, 3));
+  show(scale(3, 0.5));
+  pu(a < b); pu(a > b); pu(a == 3.0); pu(a != b); pu(a <= 3); pu(a >= b);
+
+  uint8_t u = 200; int16_t n = -300;
+  show(u / 10.0);
+  ps((int16_t)((float_24t)n * 0.25 * 100.0));
+  float_24t neg = -2.75, big = 200.9;
+  ps((int16_t)neg);
+  pu((uint8_t)big);
+
+  float_24t c = a;                                   // compound assignment
+  c += 1; c *= 2; c -= 0.5; c /= 2;
+  show(c);
+  show(a > b ? a : b);
+
+  float_24t* p = &garr[1];                           // pointers and arrays
+  show(*p);
+  show(p[1]);
+  *p = 9.5;
+  show(garr[1]);
+  float_24t loc[4];
+  for (uint8_t i = 0; i < 4; i++) loc[i] = i * 0.5;
+  float_24t acc = 0;
+  for (uint8_t i = 0; i < 4; i++) acc += loc[i];     // 0 + .5 + 1 + 1.5 = 3 -> not printed, see the loop below
+  uint8_t cnt = 0;
+  for (float_24t x = 0; x < 2; x += 0.5) cnt++;
+  pu(cnt);
+
+  show(sub2(a * b, a + b));                          // two float parameters, both computed
+  float_24t (*fp)(float_24t) = half;
+  show(fp(3.0));
+  float_24t z = 0;
+  pu(1.0 / z > 1000.0);                              // x / 0 is infinity
+  show(add8(half(half(8.0)), 2) + 0.5);              // nested calls with float arguments
+  float_16t h = 1.5;                                 // float_16t mixes in, the wider type wins
+  show(h + a);
+  float_16t h2 = a * 2;
+  show(h2);
+  pu(zero_or_not(0.0) + zero_or_not(0.25) + (zero_or_not(z) ? 5 : 0));
+  pu((uint8_t)(acc * 20.0 + 5.0));
+  float_24t v1 = 10.0, v2 = 3.0, v3 = 0.1;           // constant folding gives what the run time routines give
+  pu(v1 / v2 == 10.0 / 3.0);
+  pu(v1 * v2 + v3 == 10.0 * 3.0 + 0.1);
+  pu(v2 / v1 - v3 == 3.0 / 10.0 - 0.1);
+  pu(f24_sqrt(v2) == 1.7320508);                     // sqrt is exactly rounded too
+}

@@ -4,7 +4,7 @@
 ;  DATE: 30.10.23
 ;  AUTHOR: Andrew Yushchenko
 ;####################################################
-INCLUDE "../../lib/Init.z80"
+INCLUDE "../../lib/INIT.z80"
 ALLOWED_INTERUPTS EQU IM_KEYBOARD
 
 
@@ -14,41 +14,43 @@ ALLOWED_INTERUPTS EQU IM_KEYBOARD
 ; ORG 0x0060
 SETUP:
   ; LD SP, STACK      ; Set Memory Paging RAM
-  XOR A
-  LD (PTR_PREV_SCAN_CODE), A
-  LD (PTR_TEXT_BUFF_BGN), A
-  LD (PTR_TEXT_BUFF_END), A
-  LD (TEXT_BUF_MAP), A
+  ; XOR A
+  ; LD (PTR_PREV_SCAN_CODE), A
+  ; LD (PTR_TEXT_BUFF_BGN), A
+  ; LD (PTR_TEXT_BUFF_END), A
+  ; LD (TEXT_BUF_MAP), A
 
-  ;; Preinitilize ptr values
-  LD A, 0xF1
-  LD (SCAN_KEY_BUF), A ; Set scan code buff offset
-  XOR A
+  ; ;; Preinitilize ptr values
+  ; LD A, 0xF1
+  ; LD (SCAN_KEY_BUF), A ; Set scan code buff offset
+  ; XOR A
 
-  ; CALL _SCAN_CODE_INIT
+  ; ; CALL _SCAN_CODE_INIT
 
-  ;; TODO: Move this to EEPROM
-  LD BC, .SUPER_BLOCK_ED-.SUPER_BLOCK
-  LD HL, .SUPER_BLOCK
-  LD DE, SUPER_BLOCK_MAP
-  LDIR
+  ; ;; TODO: Move this to EEPROM
+  ; LD BC, .SUPER_BLOCK_ED-.SUPER_BLOCK
+  ; LD HL, .SUPER_BLOCK
+  ; LD DE, SUPER_BLOCK_MAP
+  ; LDIR
 
-  LD BC, .INODE_BLOCK_ED-.INODE_BLOCK
-  LD HL, .INODE_BLOCK
-  LD DE, INODE_MAP
-  LDIR
+  ; LD BC, .INODE_BLOCK_ED-.INODE_BLOCK
+  ; LD HL, .INODE_BLOCK
+  ; LD DE, INODE_MAP
+  ; LDIR
 
-  LD BC, .FILENAME_BLOCK_ED-.FILENAME_BLOCK
-  LD HL, .FILENAME_BLOCK
-  LD DE, DATA_ZONE_MAP
-  LDIR
+  ; LD BC, .FILENAME_BLOCK_ED-.FILENAME_BLOCK
+  ; LD HL, .FILENAME_BLOCK
+  ; LD DE, DATA_ZONE_MAP
+  ; LDIR
 
   CALL _LCD_INIT
 
-  LD A, ">"   ; Print ">" which means that curr state is cmd mode
-  LD (PTR_INPUT_STATE), A
-  RST 0x10    ; Output the char
+  ; LD A, ">"   ; Print ">" which means that curr state is cmd mode
+  ; LD (PTR_INPUT_STATE), A
+  ; RST 0x10    ; Output the char
 
+  LD HL, MSG_HELLO ; Load string ptr to reg HL
+  RST 0x18    ; Print the string
 
 @RTC_ALARM_EXEC:
 _RTC_INIT:
@@ -84,18 +86,19 @@ MAIN:
 ;; TODO: Fix bug with double char when shift is pressed !!
 
 
+MSG_HELLO:
+  db "Hello world :)", 0
 
-
-; INCLUDE "../lib/Hex.z80"
+; INCLUDE "../lib/HEX.z80"
 ; INCLUDE "../lib/Printf.z80"
-INCLUDE "../../lib/EventLoop.z80"
-INCLUDE "../../lib/Keyboard.z80"
+; INCLUDE "../../lib/EVENT_LOOP.z80"
+; INCLUDE "../../lib/KEYBOARD.z80"
 ; INCLUDE "../../lib/Buffer.z80"
-INCLUDE "../../lib/Lcd.z80"
+; INCLUDE "../../lib/LCD.z80"
 
-INCLUDE "../../lib/Timer.z80"
-INCLUDE "../../lib/Utils.z80"
-INCLUDE "../../lib/FileSystem.z80"
-INCLUDE "../../lib/utils/Math.z80"
-INCLUDE "../../lib/utils/String.z80"
-INCLUDE "../../lib/utils/Message.z80"
+; INCLUDE "../../lib/TIMER.z80"
+; INCLUDE "../../lib/Utils.z80"
+; INCLUDE "../../lib/FileSystem.z80"
+; INCLUDE "../../lib/utils/Math.z80"
+; INCLUDE "../../lib/utils/String.z80"
+; INCLUDE "../../lib/utils/Message.z80"

@@ -11,7 +11,7 @@ namespace Expr {
 /** 123  'a'  "text"  (enum constants are folded to a Literal by the parser) */
 class Literal : public Expression {
 public:
-  enum Kind { NUM, CHR, STR };
+  enum Kind { NUM, CHR, STR, FLT };
   Literal(Kind k, int32_t v): kind(k), value(v) {}
   ACCEPT(ExprLiteral)
 
@@ -19,6 +19,8 @@ public:
   int32_t value = 0;
   std::string bytes;       // STR: decoded bytes (without the terminating 0)
   bool forceUnsigned = false;
+  double fvalue = 0;       // FLT: the value;  fsuffix: 'f' float_24t, 'h' float_16t, 0 none
+  char fsuffix = 0;
   int label = -1;          // STR: index in the string pool, filled by Sema
 };
 

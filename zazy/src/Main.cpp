@@ -8,11 +8,13 @@ static void usage() {
     "zazy - a small C compiler for the Z80 computer\n\n"
     "usage: zazy [options] input.zz\n\n"
     "  -o FILE            write the asm to FILE (default: input with .z80, '-' for stdout)\n"
-    "  --bare             no Init.z80: minimal reset code (RST 10h prints to port 0x00), for tests\n"
-    "  --init PATH        INCLUDE path of your Init.z80 (default \"lib/Init.z80\")\n"
+    "  --bare             no INIT.z80: minimal reset code (RST 10h prints to port 0x00), for tests\n"
+    "  --init PATH        INCLUDE path of your INIT.z80 (default \"lib/INIT.z80\")\n"
     "  --data-base ADDR   RAM address of the global variables (default 0x8000)\n"
     "  --no-comments      do not annotate the asm\n"
-    "  --math PATH        INCLUDE path of Math.z80 (default lib/utils/Math.z80)\n"
+    "  --math PATH        INCLUDE path of Math.z80 (default src/lib/Math.z80)\n"
+    "  --float-lib PATH   INCLUDE path of MATH.z80 (float_16t / float_24t and integer routines; default lib/MATH.z80)\n"
+    "  --hand-math        call @MUL16x8 / @DIV8 / @DIV16x8 of Math.z80 where they are exact (the built in routines are faster)\n"
     "  --no-stdlib        do not read zazy.zh (bindings of the hand written routines)\n"
     "  --lib DIR          folder of zazy.zh (default: $ZAZY_LIB, <exe>/lib, ./lib)\n"
     "  -I DIR             #include search folder\n"
@@ -49,6 +51,8 @@ int main(int argc, char** argv) {
     else if (a == "--bare") o.cg.bare = true;
     else if (a == "--init") o.cg.initPath = need("--init");
     else if (a == "--math") o.cg.mathPath = need("--math");
+    else if (a == "--float-lib") o.cg.floatPath = need("--float-lib");
+    else if (a == "--hand-math") o.cg.handMath = true;
     else if (a == "--data-base") o.cg.dataBase = (uint32_t)strtoul(need("--data-base").c_str(), nullptr, 0);
     else if (a == "--no-comments") o.cg.comments = false;
     else if (a == "--no-stdlib") lib = false;

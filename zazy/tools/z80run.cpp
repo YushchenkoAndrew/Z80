@@ -22,6 +22,7 @@ struct Z80 {
   uint16_t IX = 0, IY = 0, SP = 0xFFFF, PC = 0;
   bool halted = false;
   uint64_t steps = 0;
+  uint64_t tstates = 0;               // real Z80 clock cycles (T-states)
   std::string out;
 
   enum { FS = 0x80, FZ = 0x40, FH = 0x10, FP = 0x04, FN = 0x02, FC = 0x01 };
@@ -150,25 +151,68 @@ struct Z80 {
     F |= (A & 0x80) | (A ? 0 : FZ) | (parity(A) ? FP : 0) | c | (F & FN);
   }
 
-  void ioOut(uint8_t port, uint8_t v) { if (port == 0x00) out += (char)v; }
+  void ioOut(uint8_t port, uint8_t v) { if (port == 0x00) out += (char)v; else if (getenv("Z80RUN_TRACE")) fprintf(stderr, "OUT %02X,%02X\n", port, v); }
   uint8_t inValue = 0xFF;
   uint8_t ioIn(uint8_t) { return inValue; }
+
+
+  // ---- T-states of an unprefixed opcode (conditional branches: the not-taken cost, the caller adds the extra);
+  //      `ix` = a DD/FD prefix is active (+4, memory operands become (IX+d))
+  static int tBase(uint8_t op, bool ix) {
+    int x = op >> 6, y = (op >> 3) & 7, z = op & 7, p = y >> 1, q = y & 1;
+    int t = 4;
+    bool mem = false;
+    switch (x) {
+      case 0:
+        switch (z) {
+          case 0: t = y < 2 ? 4 : y == 2 ? 8 : y == 3 ? 12 : 7; break;
+          case 1: t = q ? 11 : 10; break;
+          case 2: t = y < 4 ? 7 : y < 6 ? 16 : 13; break;
+          case 3: t = 6; break;
+          case 4: case 5: t = y == 6 ? 11 : 4; mem = y == 6; break;
+          case 6: t = y == 6 ? 10 : 7; mem = y == 6; break;
+          default: t = 4;
+        }
+        break;
+      case 1: if (op == 0x76) t = 4; else { mem = (y == 6 || z == 6); t = mem ? 7 : 4; } break;
+      case 2: mem = z == 6; t = mem ? 7 : 4; break;
+      default:
+        switch (z) {
+          case 0: t = 5; break;
+          case 1: t = q ? (p == 0 ? 10 : p == 1 ? 4 : p == 2 ? 4 : 6) : 10; break;
+          case 2: t = 10; break;
+          case 3: t = y == 0 ? 10 : y == 1 ? 0 : y == 2 || y == 3 ? 11 : y == 4 ? 19 : 4; break;
+          case 4: t = 10; break;
+          case 5: t = q ? (p == 0 ? 17 : 0) : 11; break;
+          case 6: t = 7; break;
+          default: t = 11;
+        }
+    }
+    if (ix && t) {
+      if (mem) t += (x == 0 && (z == 4 || z == 5)) ? 12 : (x == 0 ? 9 : 12);   // (HL)->(IX+d): INC/DEC 23, LD (IX+d),n 19, others 19
+      else t += 4;
+    }
+    return t;
+  }
 
   // ---- one instruction
   void step() {
     steps++;
     idx = nullptr;
     uint8_t op = fetch();
+    bool prefixed = false;
     if (op == 0xDD || op == 0xFD) {
       idx = op == 0xDD ? &IX : &IY;
       op = fetch();
-      if (op == 0xDD || op == 0xFD) { PC--; return; }
-      if (op == 0xCB) { disp = (int8_t)fetch(); uint8_t o2 = fetch(); indexedCB(o2); return; }
+      if (op == 0xDD || op == 0xFD) { PC--; tstates += 4; return; }
+      if (op == 0xCB) { disp = (int8_t)fetch(); uint8_t o2 = fetch(); tstates += ((o2 >> 6) == 1) ? 20 : 23; indexedCB(o2); return; }
       // (HL) operand becomes (IX+d): fetch the displacement when the instruction uses it
       bool usesMem = (op & 0xC7) == 0x46 || (op & 0xF8) == 0x70 || op == 0x36 || op == 0x34 || op == 0x35 ||
                      ((op & 0xC0) == 0x80 && (op & 7) == 6) || ((op & 0xC0) == 0x40 && ((op & 7) == 6 || ((op >> 3) & 7) == 6));
       if (usesMem) disp = (int8_t)fetch();
+      prefixed = true;
     }
+    tstates += tBase(op, prefixed);
     exec(op);
   }
 
@@ -192,9 +236,9 @@ struct Z80 {
           case 0:
             if (y == 0) {}
             else if (y == 1) { std::swap(A, A2); std::swap(F, F2); }
-            else if (y == 2) { int8_t d = fetch(); if (--B) PC += d; }
+            else if (y == 2) { int8_t d = fetch(); if (--B) { PC += d; tstates += 5; } }
             else if (y == 3) { int8_t d = fetch(); PC += d; }
-            else { int8_t d = fetch(); if (cond(y - 4)) PC += d; }
+            else { int8_t d = fetch(); if (cond(y - 4)) { PC += d; tstates += 5; } }
             break;
           case 1:
             if (!q) setRP(p, fetch16());
@@ -244,7 +288,7 @@ struct Z80 {
       }
       case 3:
         switch (z) {
-          case 0: if (cond(y)) PC = pop(); break;
+          case 0: if (cond(y)) { PC = pop(); tstates += 6; } break;
           case 1:
             if (!q) setRP2(p, pop());
             else switch (p) {
@@ -266,7 +310,7 @@ struct Z80 {
               default: break;                          // DI / EI
             }
             break;
-          case 4: { uint16_t a = fetch16(); if (cond(y)) { push(PC); PC = a; } break; }
+          case 4: { uint16_t a = fetch16(); if (cond(y)) { push(PC); PC = a; tstates += 7; } break; }
           case 5:
             if (!q) push(getRP2(p));
             else if (p == 0) { uint16_t a = fetch16(); push(PC); PC = a; }
@@ -281,6 +325,7 @@ struct Z80 {
 
   void cb(uint8_t op) {
     int x = op >> 6, y = (op >> 3) & 7, z = op & 7;
+    tstates += z == 6 ? (x == 1 ? 12 : 15) : 8;
     uint8_t v = getR(z);
     if (x == 0) setR(z, rot(y, v));
     else if (x == 1) bitTest(y, v);
@@ -296,6 +341,8 @@ struct Z80 {
     int x = op >> 6, y = (op >> 3) & 7, z = op & 7, p = y >> 1, q = y & 1;
     idx = nullptr;
     if (x == 1) {
+      static const int edT[8] = {12, 12, 15, 20, 8, 14, 8, 0};
+      tstates += z == 7 ? (y < 4 ? 9 : 18) : edT[z];
       switch (z) {
         case 0: { uint8_t v = ioIn(C); if (y != 6) setR(y, v); F = (F & FC) | (v & 0x80) | (v ? 0 : FZ) | (parity(v) ? FP : 0); break; }
         case 1: ioOut(C, y == 6 ? 0 : getR(y)); break;
@@ -316,22 +363,23 @@ struct Z80 {
     }
     if (x == 2 && y >= 4 && z < 4) {
       bool dec = y & 1, rep = y >= 6;
+      tstates += 16;
       if (z == 0) {                                                                 // LDI LDD LDIR LDDR
         wr(DE(), rd(HL()));
         setHL(HL() + (dec ? -1 : 1)); setDE(DE() + (dec ? -1 : 1)); setBC(BC() - 1);
         F = (F & (FS | FZ | FC)) | (BC() ? FP : 0);
-        if (rep && BC()) PC -= 2;
+        if (rep && BC()) { PC -= 2; tstates += 5; }
       } else if (z == 1) {                                                          // CPI CPD CPIR CPDR
         uint8_t m = rd(HL()); uint8_t r = A - m;
         setHL(HL() + (dec ? -1 : 1)); setBC(BC() - 1);
         F = (F & FC) | (r & 0x80) | (r ? 0 : FZ) | (((A ^ m ^ r) & 0x10)) | (BC() ? FP : 0) | FN;
-        if (rep && BC() && r) PC -= 2;
+        if (rep && BC() && r) { PC -= 2; tstates += 5; }
       } else if (z == 2) {                                                          // INI IND INIR INDR
         wr(HL(), ioIn(C)); setHL(HL() + (dec ? -1 : 1)); B--; F = (F & FC) | FN | (B ? 0 : FZ);
-        if (rep && B) PC -= 2;
+        if (rep && B) { PC -= 2; tstates += 5; }
       } else {                                                                      // OUTI OUTD OTIR OTDR
         B--; ioOut(C, rd(HL())); setHL(HL() + (dec ? -1 : 1)); F = (F & FC) | FN | (B ? 0 : FZ);
-        if (rep && B) PC -= 2;
+        if (rep && B) { PC -= 2; tstates += 5; }
       }
     }
   }
@@ -369,6 +417,6 @@ int main(int argc, char** argv) {
     for (int i = 0; i < d.second; i++) fprintf(stderr, " %02X", cpu.mem[(d.first + i) & 0xFFFF]);
     fprintf(stderr, "\n");
   }
-  fprintf(stderr, "%s steps=%llu PC=%04X SP=%04X\n", cpu.halted ? "HALT" : "TIMEOUT", (unsigned long long)cpu.steps, cpu.PC, cpu.SP);
+  fprintf(stderr, "%s steps=%llu t=%llu PC=%04X SP=%04X\n", cpu.halted ? "HALT" : "TIMEOUT", (unsigned long long)cpu.steps, (unsigned long long)cpu.tstates, cpu.PC, cpu.SP);
   return cpu.halted ? 0 : 3;
 }

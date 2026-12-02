@@ -4,7 +4,7 @@
 ;	DATE: 13.12.24
 ; AUTHOR: Andrew Yushchenko
 ;####################################################
-INCLUDE "../../lib/Init.z80"
+INCLUDE "../../lib/INIT.z80"
 ALLOWED_INTERUPTS EQU 0
 
 @SCAN_CODE_IM			EQU RST38_end
@@ -49,10 +49,10 @@ MAIN:
 
 	RET
 
-INCLUDE "../../lib/EventLoop.z80"
-INCLUDE "../../lib/Timer.z80"
+INCLUDE "../../lib/EVENT_LOOP.z80"
+INCLUDE "../../lib/TIMER.z80"
 INCLUDE "../../lib/RTC.z80"
-INCLUDE "../../lib/Hex.z80"
+INCLUDE "../../lib/HEX.z80"
 
 INCLUDE "../../lib/utils/Adapter.z80"
 INCLUDE "../../lib/utils/Math.z80"

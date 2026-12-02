@@ -100,7 +100,7 @@ private:
   // -------------------------------------------------------------------------- types
   bool isTypeKeyword(TokenT t) const {
     switch (t) {
-      case W_VOID: case W_UINT8: case W_INT8: case W_UINT16: case W_INT16:
+      case W_VOID: case W_UINT8: case W_INT8: case W_UINT16: case W_INT16: case W_FLOAT16: case W_FLOAT24:
       case W_CHAR: case W_SHORT: case W_INT: case W_STRUCT: case W_ENUM: case W_CONST:
         return true;
       default: return false;
@@ -139,6 +139,8 @@ private:
       case W_UINT8:
       case W_CHAR:   advance(); s.type = Types::U8(); break;
       case W_INT8:   advance(); s.type = Types::I8(); break;
+      case W_FLOAT16: advance(); s.type = Types::F16(); break;
+      case W_FLOAT24: advance(); s.type = Types::F24(); break;
       case W_UINT16: advance(); s.type = Types::U16(); break;
       case W_INT16:
       case W_INT:    advance(); s.type = Types::I16(); break;
@@ -822,6 +824,14 @@ private:
         auto n = std::make_shared<Expr::Literal>(Expr::Literal::NUM, (int32_t)v);
         char last = t->lexeme.empty() ? 0 : t->lexeme.back();
         n->forceUnsigned = (last == 'u' || last == 'U');
+        return mark(n, t);
+      }
+      case FLOAT: {
+        advance();
+        auto n = std::make_shared<Expr::Literal>(Expr::Literal::FLT, 0);
+        n->fvalue = strtod(t->literal.c_str(), nullptr);
+        char last = t->lexeme.empty() ? 0 : t->lexeme.back();
+        n->fsuffix = (last == 'f' || last == 'F') ? 'f' : (last == 'h' || last == 'H') ? 'h' : 0;
         return mark(n, t);
       }
       case CHAR: {

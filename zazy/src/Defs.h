@@ -32,13 +32,13 @@ enum TokenT {
   ASSIGN_BIT_OR, ASSIGN_BIT_AND, ASSIGN_BIT_XOR, ASSIGN_SHL, ASSIGN_SHR,
 
   // Literals
-  INVALID, IDENTIFIER, STRING, NUMBER, CHAR, ASM_BLOCK,
+  INVALID, IDENTIFIER, STRING, NUMBER, FLOAT, CHAR, ASM_BLOCK,
 
   // Keywords
   W_AUTO, W_BREAK, W_CASE, W_CONST, W_CONTINUE, W_DEFAULT, W_DO, W_GOTO,
   W_ELSE, W_ENUM, W_EXTERN, W_FOR, W_IF, W_RETURN, W_SIZEOF,
   W_STATIC, W_STRUCT, W_SWITCH, W_TYPEDEF, W_VOID, W_WHILE, W_ASM, W_NAKED, W_INTERRUPT,
-  W_UINT8, W_INT8, W_UINT16, W_INT16,
+  W_UINT8, W_INT8, W_UINT16, W_INT16, W_FLOAT16, W_FLOAT24,
   W_CHAR, W_SHORT, W_INT,           // aliases: char = uint8_t, short = int = int16_t
 
   T_EOF
@@ -52,7 +52,7 @@ inline const std::unordered_map<std::string, TokenT>& Keywords() {
     { "if", W_IF }, { "return", W_RETURN }, { "sizeof", W_SIZEOF }, { "static", W_STATIC },
     { "struct", W_STRUCT }, { "switch", W_SWITCH }, { "typedef", W_TYPEDEF }, { "void", W_VOID },
     { "while", W_WHILE }, { "asm", W_ASM }, { "naked", W_NAKED }, { "interrupt", W_INTERRUPT },
-    { "uint8_t", W_UINT8 }, { "int8_t", W_INT8 }, { "uint16_t", W_UINT16 }, { "int16_t", W_INT16 },
+    { "uint8_t", W_UINT8 }, { "int8_t", W_INT8 }, { "uint16_t", W_UINT16 }, { "int16_t", W_INT16 }, { "float_16t", W_FLOAT16 }, { "float_24t", W_FLOAT24 },
     { "char", W_CHAR }, { "short", W_SHORT }, { "int", W_INT },
   };
   return k;
@@ -84,7 +84,7 @@ inline const char* TokenName(TokenT t) {
     case ASSIGN_BIT_XOR: return "ASCARET"; case ASSIGN_SHL: return "ASLSHIFT";
     case ASSIGN_SHR: return "ASRSHIFT";
     case INVALID: return "INVALID";     case IDENTIFIER: return "IDENT";
-    case STRING: return "STRING";       case NUMBER: return "NUMBER";
+    case STRING: return "STRING";       case NUMBER: return "NUMBER";   case FLOAT: return "FLOAT";
     case CHAR: return "CHAR";           case ASM_BLOCK: return "ASMBLK";
     case T_EOF: return "EOF";
     default: break;

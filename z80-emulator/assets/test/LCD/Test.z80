@@ -4,7 +4,8 @@
 ;  DATE: 30.10.23
 ;  AUTOR: Andrew Yushchenko
 ;#################################
-
+INCLUDE "../../lib/DEFS.z80"
+INCLUDE "../../lib/ASCII.z80"
 
 ORG 0x0000
   JP SETUP
@@ -70,13 +71,16 @@ MAIN:
   JP MAIN
   ; JP MAIN
 
+_INTR_LOCK:
+_INTR_UNLOCK:
+  RET
 
-INCLUDE "../../lib/Hex.z80"
+INCLUDE "../../lib/HEX.z80"
 ; INCLUDE "../lib/Printf.z80"
 ; INCLUDE "../lib/Utils.z80"
-; INCLUDE "../lib/Keyboard.z80"
+; INCLUDE "../lib/KEYBOARD.z80"
 ; INCLUDE "../lib/Buffer.z80"
-INCLUDE "../../lib/Lcd.z80"
+INCLUDE "../../lib/LCD.z80"
 
 MSG_HELLO:
   db "Hello world :)", 0

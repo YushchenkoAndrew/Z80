@@ -38,18 +38,21 @@ def build_and_run(src, work, asm, steps=5_000_000, extra=()):
 def main():
     args = sys.argv[1:]
     verbose = "-v" in args
+    extra = ("--hand-math",) if "--hand-math" in args else ()      # same tests with the routines of Math.z80
     key = args[args.index("-k") + 1] if "-k" in args else ""
     asm = args[args.index("--asm") + 1] if "--asm" in args else os.environ.get("ZAZY_ASM", "/home/claude/work/harness/zasm")
     if not (os.path.exists(ZAZY) and os.path.exists(RUN)):
         sys.exit("build first: make && make tools")
     work = tempfile.mkdtemp(prefix="zazy-test-")
-    shutil.copytree(os.path.join(ROOT, "tests", "fixtures"), work, dirs_exist_ok=True)   # lib/ (your Math.z80) and asm/ (helpers)
+    shutil.copytree(os.path.join(ROOT, "tests", "fixtures"), work, dirs_exist_ok=True)   # src/lib/Math.z80 (your Math.z80) and asm/ (helpers)
+    os.makedirs(os.path.join(work, "lib"), exist_ok=True)
+    shutil.copy(os.path.join(ROOT, "lib", "MATH.z80"), os.path.join(work, "lib", "MATH.z80"))
     ok = bad = 0
     for src in sorted(glob.glob(os.path.join(ROOT, "tests", "cases", "*.zz"))):
         name = os.path.basename(src)
         if key and key not in name:
             continue
-        res = build_and_run(src, work, asm)
+        res = build_and_run(src, work, asm, extra=extra)
         want = expected(src)
         if res[0] == "OK" and res[1] == want:
             ok += 1

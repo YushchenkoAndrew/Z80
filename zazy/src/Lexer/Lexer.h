@@ -22,6 +22,7 @@ private:
   token_t string();
   token_t character();
   token_t number();
+  token_t floatTail();
   token_t identifier();
   token_t asmBlock(int32_t line, int32_t col);
 

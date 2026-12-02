@@ -2,6 +2,7 @@
 #include <map>
 #include <set>
 #include "Symbols.h"
+#include "src/Utils/Float.h"
 
 namespace Zazy {
 
@@ -269,6 +270,7 @@ private:
       fi->label = d->name == "main" ? "MAIN" : d->name == "setup" ? "SETUP" : "@" + mangle(d->name);
       if (d->type->params.size() > 3) fail(d->tok, "'" + d->name + "' has " + std::to_string(d->type->params.size()) + " parameters, at most 3 are passed in registers (pass a struct pointer instead)");
     }
+    checkFloatSlots(d->type->params, d->tok);
     if (d->name == "main" || d->name == "setup") {
       if (!d->type->params.empty()) err(d->tok, "'" + d->name + "' must not take parameters");
       if (!d->ret->isVoid()) warn(d->tok, "'" + d->name + "' should return void");
@@ -288,6 +290,7 @@ private:
       if (b.in.size() != d->params.size()) fail(d->tok, "in(...) lists " + std::to_string(b.in.size()) + " registers for " + std::to_string(d->params.size()) + " parameters");
       std::set<std::string> seen;
       for (size_t i = 0; i < b.in.size(); i++) {
+        if (d->params[i].type->kind == Type::F24) fail(d->tok, "a float_24t parameter always travels in A:HL / C:DE, it cannot be listed in in(...)");
         bool w8 = d->params[i].type->width() == 1;
         if (w8 != regIs8(b.in[i])) fail(d->tok, "parameter " + std::to_string(i + 1) + " of '" + d->name + "' is " + std::string(w8 ? "8" : "16") + " bit, register " + b.in[i] + " is not");
         if (!seen.insert(b.in[i]).second) fail(d->tok, "register " + b.in[i] + " used twice in in(...)");
@@ -295,6 +298,7 @@ private:
     } else if (d->params.size() > 3) fail(d->tok, "too many parameters, give an explicit in(...) list");
     if (!b.out.empty()) {
       if (d->ret->isVoid()) fail(d->tok, "out(" + b.out + ") on a void function");
+      if (d->ret->kind == Type::F24) fail(d->tok, "a float_24t result always comes back in A:HL, it cannot be listed in out(...)");
       bool w8 = d->ret->width() == 1;
       if (w8 != regIs8(b.out)) fail(d->tok, "return value of '" + d->name + "' does not fit register " + b.out);
     }
@@ -389,7 +393,7 @@ private:
       return;
     }
     coerce(init, t, init->tok, "initialization");
-    if (global && !init->isConst && !isAddressConst(init.get())) fail(init->tok, "initializer of a global must be a constant");
+    if (global && !init->isConst && !init->fconst && !isAddressConst(init.get())) fail(init->tok, "initializer of a global must be a constant");
   }
 
   // ------------------------------------------------------------------ functions
@@ -572,6 +576,116 @@ private:
     }
   }
 
+  // ------------------------------------------------------------------ floats
+  // a float constant: its value is rounded to the type; a float_16t one is also an ordinary 16 bit constant (cv = the bit pattern),
+  // so loading / storing / initialising it needs nothing new. A float_24t one is only fconst (CodeGen loads A:HL from `fv`).
+  static void setFConst(Expression* e, Type* t, double v, bool typed) {
+    v = t->kind == Type::F16 ? Float::roundTo16(v) : Float::roundTo24(v);
+    e->fconst = true; e->fv = v; e->ty = t; e->typedConst = typed; e->lval = false;
+    if (t->kind == Type::F16) { e->isConst = true; e->cv = (int16_t)Float::toF16(v); }
+    else { e->isConst = false; e->cv = 0; }
+  }
+
+  expr_t floatLit(double v, Type* t, bool typed, const token_t& tok) {
+    auto l = std::make_shared<Expr::Literal>(Expr::Literal::FLT, 0);
+    l->tok = tok; l->fvalue = v;
+    setFConst(l.get(), t, v, typed);
+    return l;
+  }
+
+  // the value of a constant (float or int) as a double
+  static bool constValue(Expression* e, double& v) {
+    if (e->fconst) { v = e->fv; return true; }
+    if (e->isConst && !e->ty->isFloat()) { v = (double)e->cv; return true; }
+    return false;
+  }
+
+  // the type a float operation is done in: the wider float type, a plain constant takes the type of the other operand
+  Type* floatType(Expression* l, Expression* r) {
+    Type *a = l->ty, *b = r->ty;
+    if (!a->isFloat()) return b;
+    if (!b->isFloat()) return a;
+    bool lc = l->fconst && !l->typedConst, rc = r->fconst && !r->typedConst;
+    if (lc && !rc) return b;
+    if (rc && !lc) return a;
+    return (a->kind == Type::F24 || b->kind == Type::F24) ? Types::F24() : Types::F16();
+  }
+
+  // `e` converted to type `to` where at least one of the two types is a float (constants are converted now)
+  expr_t floatConvert(expr_t e, Type* to, const token_t& tok) {
+    Type* from = e->ty;
+    double v;
+    if (to->isFloat()) {
+      if (Types::same(from, to)) return e;
+      if (constValue(e.get(), v)) return floatLit(v, to, e->fconst ? e->typedConst : false, e->tok ? e->tok : tok);
+    } else if (to->isInt()) {
+      if (e->fconst) {
+        double t = std::isnan(e->fv) ? 0.0 : std::trunc(e->fv);
+        double lo = to->isSigned() ? (to->width() == 1 ? -128.0 : -32768.0) : 0.0, hi = to->width() == 1 ? (to->isSigned() ? 127.0 : 255.0) : (to->isSigned() ? 32767.0 : 65535.0);
+        if (t < lo || t > hi) { warn(e->tok ? e->tok : tok, "constant " + std::to_string(e->fv) + " does not fit " + Types::str(to)); t = t < lo ? lo : hi; }
+        auto l = std::make_shared<Expr::Literal>(Expr::Literal::NUM, (int32_t)t);
+        l->tok = e->tok; l->isConst = true; l->cv = (int32_t)t; l->ty = to; l->typedConst = true;
+        return l;
+      }
+    }
+    auto c = std::make_shared<Expr::Cast>(to, e);
+    c->tok = e->tok ? e->tok : tok; c->ty = to; c->lval = false;
+    return c;
+  }
+
+  void checkFloatSlots(const std::vector<Type*>& ps, const token_t& tok) {
+    for (size_t i = 0; i < ps.size(); i++) {
+      if (ps[i]->kind != Type::F24) continue;
+      if (i > 1) fail(tok, "a float_24t parameter must be the first or the second one (it travels in A:HL / C:DE)");
+      if (i == 1 && ps.size() > 2) fail(tok, "a second float_24t parameter leaves no register for a third parameter");
+    }
+  }
+
+  void floatBinary(Expr::Binary* b) {
+    TokenT op = b->op;
+    Type *lt = b->l->ty, *rt = b->r->ty;
+    if (lt->isPtr() || rt->isPtr()) fail(b->tok, "invalid operands to binary operator: " + Types::str(lt) + " and " + Types::str(rt));
+    bool cmp = op == OP_EQUAL || op == OP_NOT_EQUAL || op == OP_LESS || op == OP_LESS_OR_EQUAL || op == OP_MORE || op == OP_MORE_OR_EQUAL;
+    if (!cmp && op != OP_PLUS && op != OP_MINUS && op != STAR && op != OP_DIV)
+      fail(b->tok, "this operator is not defined for float_16t / float_24t (only + - * / and the comparisons)");
+    Type* t = floatType(b->l.get(), b->r.get());
+    b->l = floatConvert(b->l, t, b->tok);
+    b->r = floatConvert(b->r, t, b->tok);
+    b->opTy = t;
+    b->ty = cmp ? Types::U8() : t;
+    if (b->l->fconst && b->r->fconst) {
+      double x = b->l->fv, y = b->r->fv, v = 0;
+      bool typed = b->l->typedConst || b->r->typedConst;
+      switch (op) {
+        case OP_PLUS: v = x + y; break;
+        case OP_MINUS: v = x - y; break;
+        case STAR: v = x * y; break;
+        case OP_DIV: v = x / y; break;
+        case OP_EQUAL: v = x == y; break;
+        case OP_NOT_EQUAL: v = x != y; break;
+        case OP_LESS: v = x < y; break;
+        case OP_LESS_OR_EQUAL: v = x <= y; break;
+        case OP_MORE: v = x > y; break;
+        default: v = x >= y; break;
+      }
+      if (cmp) { if (std::isnan(x) || std::isnan(y)) return; b->isConst = true; b->cv = (int32_t)v; b->typedConst = false; }
+      else setFConst(b, t, v, typed);
+    }
+  }
+
+  void floatUnary(expr_t& slot, Expr::Unary* u) {
+    Type* t = u->e->ty;
+    if (u->op == OP_NOT) {
+      u->ty = Types::U8();
+      if (u->e->fconst) { u->isConst = true; u->cv = u->e->fv == 0; }
+      return;
+    }
+    if (u->op != OP_MINUS && u->op != OP_PLUS) fail(u->tok, "this operator is not defined for " + Types::str(t));
+    u->ty = t;
+    if (u->e->fconst) setFConst(u, t, u->op == OP_MINUS ? -u->e->fv : u->e->fv, u->e->typedConst);
+    (void)slot;
+  }
+
   // ------------------------------------------------------------------ conversions
   expr_t castTo(expr_t e, Type* t) {
     auto c = std::make_shared<Expr::Cast>(t, e);
@@ -631,6 +745,13 @@ private:
     }
     if (from->isVoid()) fail(where, "void value used in " + ctx);
     if (!to->isScalar() || !from->isScalar()) fail(where, "cannot convert " + Types::str(from) + " to " + Types::str(to) + " in " + ctx);
+    if (to->isFloat() || from->isFloat()) {
+      if (to->isPtr() || from->isPtr()) fail(where, "cannot convert " + Types::str(from) + " to " + Types::str(to) + " in " + ctx);
+      if (from->isFloat() && to->isInt() && !e->fconst) warn(where, Types::str(from) + " converted to " + Types::str(to) + " in " + ctx + " (truncated towards zero)");
+      if (from->isFloat() && to->isFloat() && from->kind == Type::F24 && !e->fconst) { /* narrowing is the point of float_16t */ }
+      e = floatConvert(e, to, where);
+      return;
+    }
     if (to->isPtr() && from->isPtr()) {
       Type *a = to->base, *b = from->base;
       bool ok = a->isVoid() || b->isVoid() || Types::same(a, b) || (a->size() == 1 && b->size() == 1 && a->isInt() && b->isInt());
@@ -672,7 +793,7 @@ private:
     if (auto* x = dynamic_cast<Expr::Var*>(p)) return variable(x);
     if (auto* x = dynamic_cast<Expr::Group*>(p)) {
       expr(x->e);
-      x->ty = x->e->ty; x->lval = x->e->lval; x->isConst = x->e->isConst; x->cv = x->e->cv; x->typedConst = x->e->typedConst;
+      x->ty = x->e->ty; x->lval = x->e->lval; x->isConst = x->e->isConst; x->cv = x->e->cv; x->typedConst = x->e->typedConst; x->fconst = x->e->fconst; x->fv = x->e->fv;
       return;
     }
     if (auto* x = dynamic_cast<Expr::Unary*>(p)) return unary(e, x);
@@ -702,6 +823,12 @@ private:
   }
 
   void literal(Expr::Literal* l) {
+    if (l->kind == Expr::Literal::FLT) {
+      Type* t = l->fsuffix == 'h' ? Types::F16() : Types::F24();
+      if (std::isinf(l->fvalue)) fail(l->tok, "float constant is too large");
+      setFConst(l, t, l->fvalue, l->fsuffix != 0);
+      return;
+    }
     if (l->kind == Expr::Literal::STR) {
       l->label = strLabel(l->bytes);
       l->ty = Types::array(Types::constOf(Types::U8()), (uint32_t)l->bytes.size() + 1);
@@ -789,6 +916,7 @@ private:
 
     bool cmp = op == OP_EQUAL || op == OP_NOT_EQUAL || op == OP_LESS || op == OP_LESS_OR_EQUAL || op == OP_MORE || op == OP_MORE_OR_EQUAL;
     bool shift = op == BIT_LEFT_SHIFT || op == BIT_RIGHT_SHIFT;
+    if (lt->isFloat() || rt->isFloat()) { floatBinary(b); return; }
 
     // pointer arithmetic
     if ((lt->isPtr() || rt->isPtr()) && !cmp) {
@@ -919,6 +1047,7 @@ private:
     value(u->e);
     Type* t = u->e->ty;
     if (!t->isScalar()) fail(u->tok, "invalid operand to unary operator: " + Types::str(t));
+    if (t->isFloat()) { floatUnary(slot, u); return; }
     if (u->op == OP_NOT) {
       u->ty = Types::U8();
       if (u->e->isConst) { u->isConst = true; u->cv = !u->e->cv; }
@@ -944,6 +1073,7 @@ private:
     if (!target->lval) fail(node->tok, "operand of ++/-- must be a variable");
     if (Types::readOnly(target->ty)) fail(node->tok, "cannot modify a const object");
     if (!target->ty->isScalar()) fail(node->tok, "invalid operand to ++/--");
+    if (target->ty->isFloat()) fail(node->tok, "++ / -- is not defined for " + Types::str(target->ty) + ", write x += 1");
     node->ty = target->ty;
   }
 
@@ -975,6 +1105,15 @@ private:
       return;
     }
     if (a->value->ty->isPtr()) fail(a->tok, "invalid operands to compound assignment");
+    if (tt->isFloat() || a->value->ty->isFloat()) {
+      if (a->op != ASSIGN_PLUS && a->op != ASSIGN_MINUS && a->op != ASSIGN_MUL && a->op != ASSIGN_DIV)
+        fail(a->tok, "this operator is not defined for float_16t / float_24t (only + - * /)");
+      Type* t = tt->isFloat() && a->value->ty->isFloat() ? floatType(a->target.get(), a->value.get()) : (tt->isFloat() ? tt : a->value->ty);
+      if (tt->isFloat() && a->value->fconst && !a->value->typedConst) t = tt;
+      a->value = floatConvert(a->value, t, a->tok);
+      a->opTy = t;
+      return;
+    }
     bool shift = a->op == ASSIGN_SHL || a->op == ASSIGN_SHR;
     if (shift) {
       a->opTy = tt;
@@ -1003,6 +1142,12 @@ private:
       t->ty = p;
       return;
     }
+    if (x->isFloat() || y->isFloat()) {
+      Type* ft = floatType(t->a.get(), t->b.get());
+      t->a = floatConvert(t->a, ft, t->tok); t->b = floatConvert(t->b, ft, t->tok);
+      t->ty = ft;
+      return;
+    }
     if (!x->isInt() || !y->isInt()) fail(t->tok, "?: arms have incompatible types " + Types::str(x) + " and " + Types::str(y));
     t->ty = promote2(t->a, t->b, false);
     if (t->cond->isConst && t->a->isConst && t->b->isConst) { t->isConst = true; t->cv = t->cond->cv ? t->a->cv : t->b->cv; }
@@ -1015,6 +1160,16 @@ private:
     c->ty = to;
     if (to->isVoid()) return;
     if (!to->isScalar() || !from->isScalar()) fail(c->tok, "cannot cast " + Types::str(from) + " to " + Types::str(to));
+    if (to->isFloat() || from->isFloat()) {
+      if (to->isPtr() || from->isPtr()) fail(c->tok, "cannot cast " + Types::str(from) + " to " + Types::str(to));
+      double v;
+      if (to->isFloat() && constValue(c->e.get(), v)) { setFConst(c, to, v, true); return; }
+      if (to->isInt() && c->e->fconst) {
+        expr_t k = floatConvert(c->e, to, c->tok);
+        c->isConst = true; c->cv = k->cv; c->typedConst = true;
+      }
+      return;
+    }
     if (c->e->isConst) { c->isConst = true; c->typedConst = true; c->cv = truncTo(c->e->cv, to); return; }
     if (from->isInt() && to->isInt() && from->width() < to->width() && retypable(c->e.get())) retype(c->e, to);
   }
@@ -1073,6 +1228,7 @@ private:
       if (c->args.size() != ft->params.size())
         fail(c->tok, "call expects " + std::to_string(ft->params.size()) + " argument(s), got " + std::to_string(c->args.size()));
       if (ft->params.size() > 3) fail(c->tok, "more than 3 parameters");
+      checkFloatSlots(ft->params, c->tok);
       for (size_t i = 0; i < c->args.size(); i++) coerce(c->args[i], ft->params[i], c->args[i]->tok ? c->args[i]->tok : c->tok, "argument " + std::to_string(i + 1));
       c->fnType = ft;
       c->ty = ft->base;

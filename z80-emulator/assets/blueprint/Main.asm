@@ -87,12 +87,12 @@ MAIN:
 
 
 
-; #include "../lib/Hex.z80"
+; #include "../lib/HEX.z80"
 ; #include "../lib/Printf.z80"
-#include "../../lib/EventLoop.z80"
-#include "../../lib/Keyboard.z80"
+#include "../../lib/EVENT_LOOP.z80"
+#include "../../lib/KEYBOARD.z80"
 ; #include "../../lib/Buffer.z80"
-#include "../../lib/Lcd.z80"
+#include "../../lib/LCD.z80"
 
 #include "../../lib/Timer.z80"
 #include "../../lib/Utils.z80"

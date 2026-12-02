@@ -52,6 +52,9 @@ private:
 static inline const std::unordered_map<TokenT, MetadataT> metadata = {
     { TokenT::NONE,       { "",         Color::WHITE } },
     { TokenT::OP_INCLUDE, { "INCLUDE",  Color::BLUE } },
+    { TokenT::OP_IFDEF,   { "IFDEF",    Color::BLUE } },
+    { TokenT::OP_IFNDEF,  { "IFNDEF",   Color::BLUE } },
+    { TokenT::OP_ENDIF,   { "ENDIF",    Color::BLUE } },
     { TokenT::OP_DEFINE,  { "DEFINE",   Color::BLUE } },
     { TokenT::OP_UNDEFINE,{ "UNDEFINE", Color::BLUE } },
     { TokenT::OP_MACRO,   { "MACRO",    Color::BLUE } },

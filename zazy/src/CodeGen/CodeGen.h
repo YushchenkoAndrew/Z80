@@ -2,6 +2,7 @@
 #include "src/Sema/Sema.h"
 #include "Ins.h"
 #include "Runtime.h"
+#include <regex>
 
 namespace Zazy {
 
@@ -22,13 +23,16 @@ public:
   struct Options {
     bool bare = false;                     // no Init.z80, own tiny reset code (used by the tests)
     bool comments = true;
-    std::string initPath = "lib/Init.z80"; // INCLUDE path of the Init.z80 in init mode
-    std::string mathPath = "lib/utils/Math.z80"; // INCLUDE path of Math.z80 (@MUL16x8 / @DIV8 / @DIV16x8), added when the generated code calls them
+    std::string initPath = "lib/INIT.z80"; // INCLUDE path of the Init.z80 in init mode
+    std::string floatPath = "lib/MATH.z80";      // INCLUDE path of MATH.z80, added (with the DEFINEs of what the code calls) when the program uses floats or calls its routines
+    bool handMath = false;                       // --hand-math: prefer the routines of Math.z80 over the built in (faster) ones
+    std::string mathPath = "src/lib/Math.z80"; // INCLUDE path of Math.z80 (@MUL16x8 / @DIV8 / @DIV16x8), added when the generated code calls them
     uint32_t dataBase = 0x8000;            // where global variables live
     std::string source = "";               // shown in the header
   };
 
   CodeGen(Sema& s, const Options& o): sema(s), opt(o) {}
+
 
   std::string generate(std::vector<stmt_t>& prog, const std::vector<std::string>& asmIncludes);
 
@@ -88,7 +92,7 @@ private:
     for (;;) {
       if (auto* g = as<Expr::Group>(e)) { e = g->e.get(); continue; }
       if (auto* c = as<Expr::Cast>(e)) {
-        if (!c->isConst && c->e->ty->isScalar() && c->ty->isScalar() && W(c->ty) == W(c->e->ty)) { e = c->e.get(); continue; }
+        if (!c->isConst && c->e->ty->isScalar() && c->ty->isScalar() && !c->e->ty->isFloat() && !c->ty->isFloat() && W(c->ty) == W(c->e->ty)) { e = c->e.get(); continue; }
       }
       return e;
     }
@@ -179,6 +183,11 @@ private:
   }
 
   void loadPlace(const Place& p, int w) {
+    if (w == 3) {                                // float_24t: A:HL, memory is HL then A
+      if (p.k == Place::FRAME) { I("LD", "L", idx(p.off)); I("LD", "H", idx(p.off + 1)); I("LD", "A", idx(p.off + 2)); }
+      else { I("LD", "HL", "(" + absText(p) + ")"); I("LD", "A", "(" + absText(p, 2) + ")"); }
+      return;
+    }
     if (w == 1) {
       if (p.k == Place::FRAME) I("LD", "A", idx(p.off));
       else I("LD", "A", "(" + absText(p) + ")");
@@ -189,6 +198,11 @@ private:
   }
 
   void storePlace(const Place& p, int w) {
+    if (w == 3) {
+      if (p.k == Place::FRAME) { I("LD", idx(p.off), "L"); I("LD", idx(p.off + 1), "H"); I("LD", idx(p.off + 2), "A"); }
+      else { I("LD", "(" + absText(p) + ")", "HL"); I("LD", "(" + absText(p, 2) + ")", "A"); }
+      return;
+    }
     if (w == 1) {
       if (p.k == Place::FRAME) I("LD", idx(p.off), "A");
       else I("LD", "(" + absText(p) + ")", "A");
@@ -198,8 +212,15 @@ private:
     }
   }
 
+  void loadF24(double v) {
+    uint32_t b = Float::toF24(v);
+    I("LD", "HL", n16((int)(b & 0xFFFF)));
+    if (b >> 16) I("LD", "A", n8((int)(b >> 16))); else I("XOR", "A");
+  }
+
   void loadHL(int w) {                         // value at (HL) -> acc
-    if (w == 1) I("LD", "A", "(HL)");
+    if (w == 3) { I("LD", "E", "(HL)"); I("INC", "HL"); I("LD", "D", "(HL)"); I("INC", "HL"); I("LD", "A", "(HL)"); I("EX", "DE", "HL"); }
+    else if (w == 1) I("LD", "A", "(HL)");
     else I("RST", "0x20", "", "Load the word at (HL) to reg HL");
   }
 
@@ -236,7 +257,33 @@ private:
     I("ADD", "HL", "DE");
   }
 
+  void lib(const char* name) { I("CALL", std::string("@") + name); }
+
+  // float <-> int, float_16t <-> float_24t: the routines of lib/MATH.z80 (see its header for the registers)
+  void convertFloat(const Type* from, const Type* to) {
+    if (from->kind == to->kind) return;
+    if (to->isFloat()) {
+      if (from->kind == Type::F16) { lib("F16_TO_F24"); return; }
+      if (from->kind == Type::F24) { lib("F24_TO_F16"); return; }
+      bool sg = from->isSigned();
+      if (to->kind == Type::F24) {
+        if (from->width() == 1) lib(sg ? "F24_FROM_I8" : "F24_FROM_U8");
+        else lib(sg ? "F24_FROM_I16" : "F24_FROM_U16");
+      } else {
+        if (from->width() == 1) convert(from, sg ? Types::I16() : Types::U16());
+        lib(sg ? "F16_FROM_I16" : "F16_FROM_U16");
+      }
+      return;
+    }
+    if (from->kind == Type::F16 && to->width() == 1) lib("F16_TO_F24");          // saturates to 8 bit through float_24t
+    if (from->kind == Type::F16 && to->width() == 2) { lib(to->isSigned() ? "F16_TO_I16" : "F16_TO_U16"); return; }
+    bool sg = to->isSigned();
+    if (to->width() == 1) lib(sg ? "F24_TO_I8" : "F24_TO_U8");
+    else lib(sg ? "F24_TO_I16" : "F24_TO_U16");
+  }
+
   void convert(const Type* from, const Type* to) {
+    if (from->isFloat() || to->isFloat()) { convertFloat(from, to); return; }
     int fw = from->isScalar() ? (int)from->width() : 2, tw = to->isScalar() ? (int)to->width() : 2;
     if (fw == tw || to->isVoid()) return;
     if (fw == 1) {
@@ -287,6 +334,7 @@ private:
 
   // ======================================================================== expressions
   void gen(Expression* e, bool discard = false) {
+    if (e->fconst && e->ty->kind == Type::F24) { loadF24(e->fv); return; }
     if (e->isConst && e->ty->isScalar()) { loadConst(e->cv, W(e->ty)); return; }
 
     if (auto* g = as<Expr::Group>(e)) { gen(g->e.get(), discard); return; }
@@ -349,7 +397,8 @@ private:
       case OP_PLUS: gen(u->e.get()); return;
       case OP_MINUS:
         gen(u->e.get());
-        if (W(u->ty) == 1) I("NEG");
+        if (u->ty->isFloat()) lib(u->ty->kind == Type::F24 ? "F24_NEG" : "F16_NEG");
+        else if (W(u->ty) == 1) I("NEG");
         else { I("XOR", "A"); I("SUB", "L"); I("LD", "L", "A"); I("SBC", "A", "A"); I("SUB", "H"); I("LD", "H", "A"); }
         return;
       case BIT_NOT:
@@ -379,6 +428,7 @@ private:
   void genBinary(Expr::Binary* b) {
     TokenT op = b->op;
     if (isCmp(op) || op == OP_AND || op == OP_OR) { genBool(b); return; }
+    if (b->opTy->isFloat()) { genFloatBinary(b); return; }
     switch (op) {
       case STAR: genMul(b); return;
       case OP_DIV: case OP_MOD: genDivMod(b); return;
@@ -386,6 +436,40 @@ private:
       default: break;
     }
     genAddSub(b);
+  }
+
+  // ---- floats: float_16t is a word (HL, second operand DE), float_24t is A:HL (second operand C:DE)
+  bool simpleF24(Expression* e) {
+    if (e->fconst) return true;
+    e = strip(e);
+    Place p;
+    return e->ty->kind == Type::F24 && staticPlace(e, p);
+  }
+
+  void loadF24Second(Expression* e) {                    // C:DE <- e, A and HL stay
+    if (e->fconst) { uint32_t b = Float::toF24(e->fv); I("LD", "DE", n16((int)(b & 0xFFFF))); I("LD", "C", n8((int)(b >> 16))); return; }
+    Place p;
+    staticPlace(strip(e), p);
+    if (p.k == Place::FRAME) { I("LD", "E", idx(p.off)); I("LD", "D", idx(p.off + 1)); I("LD", "C", idx(p.off + 2)); }
+    else { I("LD", "DE", "(" + absText(p) + ")"); I("LD", "B", "A"); I("LD", "A", "(" + absText(p, 2) + ")"); I("LD", "C", "A"); I("LD", "A", "B"); }
+  }
+
+  // first operand -> A:HL (HL), second -> C:DE (DE)
+  void floatPair(Expression* l, Expression* r, bool f24) {
+    gen(l);
+    if (!f24) { second16(r); return; }
+    if (simpleF24(r)) { loadF24Second(r); return; }
+    I("PUSH", "AF"); I("PUSH", "HL");
+    gen(r);
+    I("LD", "C", "A"); I("EX", "DE", "HL");
+    I("POP", "HL"); I("POP", "AF");
+  }
+
+  void genFloatBinary(Expr::Binary* b) {
+    bool f24 = b->opTy->kind == Type::F24;
+    const char* fn = b->op == OP_PLUS ? "ADD" : b->op == OP_MINUS ? "SUB" : b->op == STAR ? "MUL" : "DIV";
+    floatPair(b->l.get(), b->r.get(), f24);
+    lib((std::string(f24 ? "F24_" : "F16_") + fn).c_str());
   }
 
   void op8(TokenT op, const std::string& x) {
@@ -497,6 +581,66 @@ private:
     return nullptr;
   }
 
+
+  // ---- multiplication by a constant: signed digit (NAF) Horner scheme, the accumulator is doubled
+  //      and the multiplicand added / subtracted at every non zero digit. k = 1000 is
+  //      (x << 10) - (x << 4) - (x << 3): 3 add/sub instead of the 6 a plain binary split needs.
+  static std::vector<int> naf(uint32_t k, int bits) {
+    std::vector<int> d;
+    int64_t v = k;
+    while (v != 0) {
+      int digit = 0;
+      if (v & 1) { digit = 2 - (int)(v & 3); v -= digit; }
+      d.push_back(digit);
+      v >>= 1;
+    }
+    d.resize(bits < (int)d.size() ? bits : d.size());      // digits above the width vanish modulo 2^bits
+    return d;
+  }
+
+  // 16 bit accumulator << n: bytes are moved instead of shifted once the distance reaches 8
+  void shiftLeftAcc(int w, int n) {
+    if (w == 2 && n >= 8) { I("LD", "H", "L"); I("LD", "L", "0"); n -= 8; }
+    for (; n > 0; n--) { if (w == 1) I("ADD", "A", "A"); else I("ADD", "HL", "HL"); }
+  }
+
+  // x * k with x in A / HL; false = a call to @ZZ_MUL8 / @ZZ_MUL16 is cheaper, nothing emitted
+  bool mulByConst(int w, uint32_t k) {
+    std::vector<int> d = naf(k, 8 * w);
+    int top = -1;
+    for (int i = 0; i < (int)d.size(); i++) if (d[i]) top = i;
+    if (top < 0) { loadConst(0, w); return true; }
+    int below = 0, shifts = 0, subs = 0;
+    for (int i = 0; i < top; i++) if (d[i]) { below++; if (d[i] < 0) subs++; }
+    bool negTop = d[top] < 0;
+    // clock cycles of the inline sequence against the call (@ZZ_MUL8 about 205, @ZZ_MUL16 up to 550)
+    int run = 0, cost = 0;
+    shifts = 0;
+    auto flush = [&]() { if (w == 2 && run >= 8) { cost += 11; run -= 8; } cost += run * (w == 1 ? 4 : 11); run = 0; };
+    for (int i = top - 1; i >= 0; i--) { run++; shifts++; if (d[i]) { flush(); cost += w == 1 ? 4 : (d[i] < 0 ? 19 : 11); } }
+    flush();
+    cost += below ? (w == 1 ? 4 : 8) : 0;
+    cost += negTop ? (w == 1 ? 8 : 24) : 0;
+    if (cost > (w == 1 ? 200 : 300)) return false;
+
+    if (below) { if (w == 1) I("LD", "D", "A"); else { I("LD", "D", "H"); I("LD", "E", "L"); } }
+    if (negTop) {
+      if (w == 1) I("NEG");
+      else { I("XOR", "A"); I("SUB", "L"); I("LD", "L", "A"); I("SBC", "A", "A"); I("SUB", "H"); I("LD", "H", "A"); }
+    }
+    int pending = 0;
+    for (int i = top - 1; i >= 0; i--) {
+      pending++;
+      if (!d[i]) continue;
+      shiftLeftAcc(w, pending); pending = 0;
+      if (w == 1) { if (d[i] > 0) I("ADD", "A", "D"); else I("SUB", "D"); }
+      else if (d[i] > 0) I("ADD", "HL", "DE");
+      else { I("OR", "A"); I("SBC", "HL", "DE"); }
+    }
+    shiftLeftAcc(w, pending);
+    return true;
+  }
+
   void genMul(Expr::Binary* b) {
     Expression *l = b->l.get(), *r = b->r.get();
     int w = W(b->opTy);
@@ -507,19 +651,7 @@ private:
       gen(l);
       if (k == 0) { loadConst(0, w); return; }
       if (k == 1) return;
-      int top = 0;
-      while ((k >> (top + 1)) != 0) top++;
-      int pop = 0;
-      for (int i = 0; i <= top; i++) pop += (k >> i) & 1;
-      if (top + pop <= 14) {
-        // Horner: acc = x; for every lower bit: acc <<= 1, + x when set
-        if (pop > 1) { if (w == 1) I("LD", "D", "A"); else { I("LD", "D", "H"); I("LD", "E", "L"); } }
-        for (int i = top - 1; i >= 0; i--) {
-          if (w == 1) I("ADD", "A", "A"); else I("ADD", "HL", "HL");
-          if ((k >> i) & 1) { if (w == 1) I("ADD", "A", "D"); else I("ADD", "HL", "DE"); }
-        }
-        return;
-      }
+      if (mulByConst(w, (uint32_t)k)) return;
       // generic
       if (w == 1) { I("LD", "E", n8(k)); rt.insert("@ZZ_MUL8"); I("CALL", "@ZZ_MUL8"); }
       else { I("LD", "DE", n16(k)); rt.insert("@ZZ_MUL16"); I("CALL", "@ZZ_MUL16"); }
@@ -527,16 +659,23 @@ private:
     }
 
     if (w == 2) {
-      // both operands are bytes: the product fits 16 bits and the existing @MUL16x8 is exact
+      // both operands are bytes: the product fits 16 bits
       Expression *zl = zext8(l), *zr = zext8(r);
       if (zl && zr) {
-        if (simple8(zr)) { gen(zl); I("LD", "L", "A"); I("LD", "H", "0"); loadA(zr); }
-        else {
-          gen(zr); I("PUSH", "AF");
-          gen(zl); I("LD", "L", "A"); I("LD", "H", "0"); I("POP", "AF");
+        if (opt.handMath) {                    // --hand-math: your @MUL16x8 (exact here, but about twice as slow)
+          if (simple8(zr)) { gen(zl); I("LD", "L", "A"); I("LD", "H", "0"); loadA(zr); }
+          else {
+            gen(zr); I("PUSH", "AF");
+            gen(zl); I("LD", "L", "A"); I("LD", "H", "0"); I("POP", "AF");
+          }
+          I("CALL", "@MUL16x8", "", "Use the hand written 16x8 multiplication");
+          usesLib = true;
+        } else {
+          gen(zl);
+          second(zr, 1);
+          rt.insert("@ZZ_MUL8W");
+          I("CALL", "@ZZ_MUL8W");
         }
-        I("CALL", "@MUL16x8", "", "Use the hand written 16x8 multiplication");
-        usesLib = true;
         return;
       }
     }
@@ -554,6 +693,23 @@ private:
     Place p;
     if (!staticPlace(strip(e), p)) internal("loadA");
     loadPlace(p, 1);
+  }
+
+
+  // x / k or x % k for a byte x in A, k not a power of two, smax = most steps worth trying
+  void genConstDivMod8(int k, int smax, bool isDiv) {
+    if (isDiv) I("LD", "D", "0");
+    for (int sh = smax; sh >= 0; sh--) {
+      int m = k << sh;
+      std::string nx = newL("dv");
+      if (isDiv && sh != smax) I("SLA", "D");
+      I("CP", n8(m));
+      J("C", nx);
+      I("SUB", n8(m));
+      if (isDiv) I("INC", "D");
+      L(nx);
+    }
+    if (isDiv) I("LD", "A", "D");
   }
 
   void genDivMod(Expr::Binary* b) {
@@ -574,18 +730,57 @@ private:
         else { I("LD", "A", "H"); I("AND", n8((k - 1) >> 8)); I("LD", "H", "A"); }
         return;
       }
-      if (w == 1 || k <= 127) {                // @DIV8 is exact for every 8 bit divisor, @DIV16x8 only up to 127 (checked on the emulator)
+      if (w == 1 || k <= 255) {
         gen(l);
-        usesLib = true;
+        if (opt.handMath) {   // --hand-math: @DIV8 and @DIV16x8 are exact for every 8 bit divisor (the 2026-12 Math.z80; older ones fail for divisors >= 128)
+          usesLib = true;
+          if (w == 1) {
+            I("LD", "D", "A"); I("LD", "E", n8(k));
+            I("CALL", "@DIV8", "", "Use the hand written 8 bit division");
+            if (isDiv) I("LD", "A", "D");
+          } else {
+            I("LD", "A", n8(k));
+            I("CALL", "@DIV16x8", "", "Use the hand written 16x8 division");
+            if (!isDiv) { I("LD", "L", "A"); I("LD", "H", "0"); }
+          }
+          return;
+        }
         if (w == 1) {
+          // restoring division with the divisor shifted up: k<<s is subtracted when it fits (the
+          // A_mod_10 trick of z80-heaven). 1 step per quotient bit, so it is short for big divisors
+          int smax = 0;
+          while ((k << (smax + 1)) <= 255) smax++;
+          if (smax + 1 <= (isDiv ? 5 : 7)) { genConstDivMod8(k, smax, isDiv); return; }
           I("LD", "D", "A"); I("LD", "E", n8(k));
-          I("CALL", "@DIV8", "", "Use the hand written 8 bit division");
+          rt.insert("@ZZ_DIV8"); I("CALL", "@ZZ_DIV8");
           if (isDiv) I("LD", "A", "D");
         } else {
-          I("LD", "A", n8(k));
-          I("CALL", "@DIV16x8", "", "Use the hand written 16x8 division");
+          I("LD", "E", n8(k));
+          rt.insert("@ZZ_DIV16x8"); I("CALL", "@ZZ_DIV16x8");
           if (!isDiv) { I("LD", "L", "A"); I("LD", "H", "0"); }
         }
+        return;
+      }
+    }
+
+    // unsigned 8 bit by a variable: the 8 bit routine (the generic path below works in 16 bit)
+    if (!sgn && !r->isConst && w == 1) {
+      gen(l);
+      second(r, 1);
+      I("LD", "D", "A");
+      rt.insert("@ZZ_DIV8"); I("CALL", "@ZZ_DIV8");
+      if (isDiv) I("LD", "A", "D");
+      return;
+    }
+    // unsigned 16 bit by an 8 bit value: ZZ_DIV16x8 is exact for every divisor 1..255
+    if (!sgn && w == 2 && !r->isConst) {
+      if (Expression* zr = zext8(r)) {
+        gen(l);
+        if (simple8(zr)) { loadA(zr); }
+        else { I("PUSH", "HL"); gen(zr); I("LD", "E", "A"); I("POP", "HL"); I("LD", "A", "E"); }
+        if (opt.handMath) { usesLib = true; I("CALL", "@DIV16x8", "", "Use the hand written 16x8 division"); }
+        else { I("LD", "E", "A"); rt.insert("@ZZ_DIV16x8"); I("CALL", "@ZZ_DIV16x8"); }
+        if (!isDiv) { I("LD", "L", "A"); I("LD", "H", "0"); }
         return;
       }
     }
@@ -672,8 +867,8 @@ private:
     DJ(lp);
   }
 
-  void pushAcc(int w) { I("PUSH", w == 1 ? "AF" : "HL"); }
-  void popAcc(int w) { I("POP", w == 1 ? "AF" : "HL"); }
+  void pushAcc(int w) { if (w == 3) { I("PUSH", "AF"); I("PUSH", "HL"); } else I("PUSH", w == 1 ? "AF" : "HL"); }
+  void popAcc(int w) { if (w == 3) { I("POP", "HL"); I("POP", "AF"); } else I("POP", w == 1 ? "AF" : "HL"); }
 
   // ---------------------------------------------------------------- conditions
   static std::string inv(const std::string& cc) {
@@ -686,6 +881,12 @@ private:
 
   // sets the flags for `first - second`
   void cmpFlags(Expression* first, Expression* second, Type* t, bool zeroTest) {
+    if (t->isFloat()) {                          // the routines return the flags of `first - second` (NaN sorts below everything)
+      bool f24 = t->kind == Type::F24;
+      floatPair(first, second, f24);
+      lib(f24 ? "F24_CMP" : "F16_CMP");
+      return;
+    }
     int w = W(t);
     bool sgn = t->isSigned();
     if (zeroTest && second->isConst && second->cv == 0) {
@@ -727,6 +928,7 @@ private:
   // jump to `target` when the truth of `e` equals `jumpIfTrue`, fall through otherwise
   void branch(Expression* e, const std::string& target, bool jumpIfTrue) {
     if (e->isConst) { if ((e->cv != 0) == jumpIfTrue) J("", target); return; }
+    if (e->fconst) { if ((e->fv != 0) == jumpIfTrue) J("", target); return; }
     e = stripGroup(e);
     if (auto* u = as<Expr::Unary>(e)) {
       if (u->op == OP_NOT) { branch(u->e.get(), target, !jumpIfTrue); return; }
@@ -765,7 +967,9 @@ private:
     // plain value: test against zero
     int w = W(e->ty);
     gen(e);
-    if (w == 1) I("OR", "A"); else { I("LD", "A", "H"); I("OR", "L"); }
+    if (e->ty->kind == Type::F24) I("AND", "0x7F");                     // exponent 0 is zero, the sign does not count
+    else if (e->ty->kind == Type::F16) { I("LD", "A", "H"); I("AND", "0x7C"); }
+    else if (w == 1) I("OR", "A"); else { I("LD", "A", "H"); I("OR", "L"); }
     J(jumpIfTrue ? "NZ" : "Z", target);
   }
 
@@ -788,7 +992,12 @@ private:
     if (staticPlace(target, p)) { storePlace(p, w); return; }
     pushAcc(w);
     genAddr(target);
-    if (w == 1) { I("POP", "AF"); I("LD", "(HL)", "A"); }
+    if (w == 3) {
+      I("POP", "DE"); I("POP", "AF");
+      I("LD", "(HL)", "E"); I("INC", "HL"); I("LD", "(HL)", "D"); I("INC", "HL"); I("LD", "(HL)", "A");
+      if (!discard) I("EX", "DE", "HL");
+    }
+    else if (w == 1) { I("POP", "AF"); I("LD", "(HL)", "A"); }
     else {
       I("POP", "DE"); I("LD", "(HL)", "E"); I("INC", "HL"); I("LD", "(HL)", "D");
       if (!discard) I("EX", "DE", "HL");
@@ -937,6 +1146,21 @@ private:
     return w == 1 ? r8[slot] : r16[slot];
   }
 
+  // the register of a parameter; a float_24t is named by the 8 bit register of its pair that decides the slot: A (A:HL) or C (C:DE)
+  static std::string argReg(int slot, const Type* t) {
+    if (t->kind == Type::F24) return slot == 0 ? "A" : "C";
+    return slotReg(slot, W(t));
+  }
+
+  void popArg(int w, const std::string& reg) {
+    if (w == 3) {
+      if (reg == "A") { I("POP", "HL"); I("POP", "AF"); }
+      else { I("POP", "DE"); I("POP", "AF"); I("LD", "C", "A"); }
+    }
+    else if (w == 2) I("POP", reg);
+    else { I("POP", "AF"); if (reg != "A") I("LD", reg, "A"); }
+  }
+
   bool argSimple(Expression* e, const std::string& reg) {
     if (e->isConst) return true;
     if (reg.size() == 2) return simple16(e);
@@ -956,6 +1180,7 @@ private:
   }
 
   void moveAccTo(int w, const std::string& reg) {
+    if (w == 3) { if (reg == "C") { I("LD", "C", "A"); I("EX", "DE", "HL"); } return; }
     if (w == 1) { if (reg != "A") I("LD", reg, "A"); return; }
     if (reg == "HL") return;
     if (reg == "DE") I("EX", "DE", "HL");
@@ -968,7 +1193,7 @@ private:
     Type* ft = c->fnType;
     size_t n = c->args.size();
     std::vector<std::string> regs(n);
-    for (size_t i = 0; i < n; i++) regs[i] = slotReg((int)i, W(ft->params[i]));
+    for (size_t i = 0; i < n; i++) regs[i] = argReg((int)i, ft->params[i]);
 
     // a global pointer is read straight into IY at the end, anything else is parked on the stack
     std::string direct;
@@ -990,8 +1215,7 @@ private:
       for (size_t i : complexArgs) { gen(c->args[i].get()); pushAcc(W(ft->params[i])); }
       for (size_t k = complexArgs.size(); k-- > 0;) {
         size_t i = complexArgs[k];
-        if (W(ft->params[i]) == 2) I("POP", regs[i]);
-        else { I("POP", "AF"); if (regs[i] != "A") I("LD", regs[i], "A"); }
+        popArg(W(ft->params[i]), regs[i]);
       }
     }
     for (size_t i = 0; i < n; i++)
@@ -1030,7 +1254,7 @@ private:
     std::vector<std::string> regs(n);
     for (size_t i = 0; i < n; i++) {
       if (bd.bound && !bd.in.empty()) regs[i] = bd.in[i];
-      else regs[i] = slotReg((int)i, W(f->type->params[i]));
+      else regs[i] = argReg((int)i, f->type->params[i]);
     }
 
     std::vector<size_t> complexArgs;
@@ -1045,8 +1269,7 @@ private:
       for (size_t i : complexArgs) { gen(c->args[i].get()); pushAcc(W(f->type->params[i])); }
       for (size_t k = complexArgs.size(); k-- > 0;) {
         size_t i = complexArgs[k];
-        if (W(f->type->params[i]) == 2) I("POP", regs[i]);
-        else { I("POP", "AF"); if (regs[i] != "A") I("LD", regs[i], "A"); }
+        popArg(W(f->type->params[i]), regs[i]);
       }
     }
     for (size_t i = 0; i < n; i++)
@@ -1254,8 +1477,8 @@ private:
     out += ";;\n;; func " + signature(d) + ";\n";
     if (!d->isNaked) {
       for (size_t i = 0; i < d->params.size(); i++)
-        out += ";;   arg " + std::to_string(i + 1) + " " + d->params[i].name + " -- reg " + slotReg((int)i, W(d->params[i].type)) + "\n";
-      if (!d->ret->isVoid()) out += std::string(";;   ret -- reg ") + (W(d->ret) == 1 ? "A" : "HL") + "\n";
+        out += ";;   arg " + std::to_string(i + 1) + " " + d->params[i].name + " -- reg " + (W(d->params[i].type) == 3 ? (i == 0 ? "A:HL" : "C:DE") : slotReg((int)i, W(d->params[i].type))) + "\n";
+      if (!d->ret->isVoid()) out += std::string(";;   ret -- reg ") + (W(d->ret) == 3 ? "A:HL" : W(d->ret) == 1 ? "A" : "HL") + "\n";
     }
     L(fn->label);
     if (fn->name == "setup" && needInit) I("CALL", "@ZZ_INIT", "", "Initialize global variables");
@@ -1271,7 +1494,11 @@ private:
         Symbol* s = fn->params[i];
         int w = W(s->type);
         std::string r = slotReg((int)i, w);
-        if (w == 1) I("LD", idx(s->off), r);
+        if (w == 3) {
+          if (i == 0) { I("LD", idx(s->off), "L"); I("LD", idx(s->off + 1), "H"); I("LD", idx(s->off + 2), "A"); }
+          else { I("LD", idx(s->off), "E"); I("LD", idx(s->off + 1), "D"); I("LD", idx(s->off + 2), "C"); }
+        }
+        else if (w == 1) I("LD", idx(s->off), r);
         else {
           static const std::map<std::string, std::pair<std::string, std::string>> lh = {{"HL", {"L", "H"}}, {"DE", {"E", "D"}}, {"BC", {"C", "B"}}};
           I("LD", idx(s->off), lh.at(r).first); I("LD", idx(s->off + 1), lh.at(r).second);
@@ -1344,6 +1571,11 @@ private:
     }
     std::string txt;
     int w = W(t);
+    if (init->fconst && t->kind == Type::F24) {
+      uint32_t b = Float::toF24(init->fv);
+      items.push_back({false, "", (int32_t)(b & 0xFF)}); items.push_back({false, "", (int32_t)((b >> 8) & 0xFF)}); items.push_back({false, "", (int32_t)(b >> 16)});
+      return;
+    }
     if (init->isConst) { items.push_back({w == 2, "", init->cv}); if (w == 2) items.back().v &= 0xFFFF; else items.back().v &= 0xFF; return; }
     if (addrConst(init, txt)) { items.push_back({true, txt, 0}); return; }
     // address + constant offset
@@ -1507,7 +1739,7 @@ inline std::string CodeGen::generate(std::vector<stmt_t>& prog, const std::vecto
       out += "\n";
     }
   }
-  if (!hasSetup && needInit && !opt.bare) out += "SETUP:\n  CALL @ZZ_INIT\n  RET\n\n";
+  if (!hasSetup && !opt.bare) out += needInit ? "SETUP:\n  CALL @ZZ_INIT\n  RET\n\n" : "SETUP:\n  RET\n\n";   // INIT.z80 does CALL SETUP / queues MAIN
   if (!hasMain && !opt.bare) out += "MAIN:\n  RET\n\n";
 
   // runtime routines (with their dependencies)
@@ -1555,14 +1787,28 @@ inline std::string CodeGen::generate(std::vector<stmt_t>& prog, const std::vecto
     out += "\n";
   }
   out += ";; Variables\n" + equText + "\n";
+  auto baseName = [](const std::string& p) { size_t k = p.find_last_of("/\\"); return k == std::string::npos ? p : p.substr(k + 1); };
   out += codeText;
   if (opt.bare) for (auto& a : asmIncludes) out += "INCLUDE \"" + a + "\"\n";
   {
     bool usesMath = false;
     for (const char* r : {"CALL @MUL16x8", "CALL @DIV8", "CALL @DIV16x8"}) if (codeText.find(r) != std::string::npos) usesMath = true;
     bool have = false;
-    for (auto& a : asmIncludes) if (a.size() >= 8 && a.compare(a.size() - 8, 8, "Math.z80") == 0) have = true;
+    for (auto& a : asmIncludes) if (baseName(a) == "Math.z80" || baseName(a) == baseName(opt.mathPath)) have = true;
     if (usesMath && !have) out += "\n;; hand written multiplication / division used by the code above\nINCLUDE \"" + opt.mathPath + "\"\n";
+  }
+  {
+    // lib/MATH.z80 assembles only what is asked for: DEFINE every routine the program names, then INCLUDE the library
+    static const std::regex name("@((?:F24|F16|MATH)_[A-Z0-9_]+)");
+    std::set<std::string> want;
+    for (auto it = std::sregex_iterator(codeText.begin(), codeText.end(), name); it != std::sregex_iterator(); ++it) want.insert((*it)[1]);
+    bool have = false;
+    for (auto& a : asmIncludes) if (baseName(a) == baseName(opt.floatPath)) have = true;
+    if (!want.empty() && !have) {
+      out += "\n;; floating point / integer routines (lib/MATH.z80): only the ones listed here are assembled\n";
+      for (auto& n : want) out += "DEFINE " + n + "\n";
+      out += "INCLUDE \"" + opt.floatPath + "\"\n";
+    }
   }
   out += initText;
   out += dataText;

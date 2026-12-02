@@ -86,10 +86,29 @@ token_t Lexer::number() {
 
   while (Utils::IsDigit(peek())) advance();
 
+  // 1.5  2e-3  1.25e2  (a float; the suffix f = float_24t, h = float_16t)
+  if ((peek() == '.' && Utils::IsDigit(peekNext())) || ((peek() == 'e' || peek() == 'E') &&
+      (Utils::IsDigit(peekNext()) || ((peekNext() == '-' || peekNext() == '+') && nCurr + 2 < (int32_t)src.length() && Utils::IsDigit(src[nCurr + 2]))))) return floatTail();
+
   const auto num = std::stoull(src.substr(nStart, nCurr - nStart));
   while (peek() == 'u' || peek() == 'U' || peek() == 'l' || peek() == 'L') advance();
   if (num > 0xFFFFFFFFull) return error("Number is too big.");
   return newToken(TokenT::NUMBER, std::to_string(num));
+}
+
+// the rest of a float literal: the integer part has been read (or nothing, for .5)
+token_t Lexer::floatTail() {
+  if (src[nStart] == '.') while (Utils::IsDigit(peek())) advance();       // .5 : the '.' is read
+  else if (peek() == '.') { advance(); while (Utils::IsDigit(peek())) advance(); }
+  if (peek() == 'e' || peek() == 'E') {
+    advance();
+    if (peek() == '-' || peek() == '+') advance();
+    if (!Utils::IsDigit(peek())) return error("Invalid number: the exponent has no digits.");
+    while (Utils::IsDigit(peek())) advance();
+  }
+  const std::string text = src.substr(nStart, nCurr - nStart);
+  if (peek() == 'f' || peek() == 'F' || peek() == 'h' || peek() == 'H') advance();
+  return newToken(TokenT::FLOAT, text);
 }
 
 token_t Lexer::asmBlock(int32_t line, int32_t col) {
@@ -158,7 +177,7 @@ token_t Lexer::next() {
       case ';': return newToken(TokenT::SEMICOLON);
       case ',': return newToken(TokenT::COMMA);
       case '?': return newToken(TokenT::QUESTION_MARK);
-      case '.': return newToken(TokenT::OP_DOT);
+      case '.': if (Utils::IsDigit(peek())) return floatTail(); return newToken(TokenT::OP_DOT);
       case '~': return newToken(TokenT::BIT_NOT);
 
       case '(': return newToken(TokenT::LEFT_BRACE);
