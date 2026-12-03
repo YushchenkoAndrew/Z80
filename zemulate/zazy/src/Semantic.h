@@ -2,7 +2,7 @@
 #include <map>
 #include <set>
 #include "Symbols.h"
-#include "../Utils/Float.h"
+#include "Utils/Float.h"
 
 namespace Zazy {
 
@@ -18,7 +18,7 @@ namespace Zazy {
  *   the whole expression is redone in the wider type (retype), so `uint16_t c = a + b` with two
  *   uint8_t does not lose the carry. Comparisons, division and right shifts are never retyped.
  */
-class Sema {
+class Semantic {
 public:
   std::deque<Symbol> symStore;
   std::deque<FuncInfo> fnStore;

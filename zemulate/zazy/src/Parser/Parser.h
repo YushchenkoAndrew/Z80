@@ -1,7 +1,7 @@
 #pragma once
 #include <map>
 #include "AST.h"
-#include "../Lexer/Lexer.h"
+#include "../Lexer.h"
 
 namespace Zazy {
 

@@ -1,5 +1,5 @@
 #pragma once
-#include "../Parser/AST.h"
+#include "Parser/AST.h"
 
 namespace Zazy {
 

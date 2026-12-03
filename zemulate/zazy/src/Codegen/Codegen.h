@@ -1,5 +1,5 @@
 #pragma once
-#include "../Sema/Sema.h"
+#include "../Semantic.h"
 #include "Ins.h"
 #include "Runtime.h"
 #include <regex>
@@ -18,7 +18,7 @@ namespace Zazy {
  * every register but IX is destroyed. `extern` functions with an asm("...") binding use the
  * registers their hand written routine expects instead.
  */
-class CodeGen {
+class Codegen {
 public:
   struct Options {
     bool bare = false;                     // no Init.z80, own tiny reset code (used by the tests)
@@ -31,13 +31,13 @@ public:
     std::string source = "";               // shown in the header
   };
 
-  CodeGen(Sema& s, const Options& o): sema(s), opt(o) {}
+  Codegen(Semantic& s, const Options& o): sema(s), opt(o) {}
 
 
   std::string generate(std::vector<stmt_t>& prog, const std::vector<std::string>& asmIncludes);
 
 private:
-  Sema& sema;
+  Semantic& sema;
   Options opt;
 
   std::string out;
@@ -1707,7 +1707,7 @@ private:
   }
 };
 
-inline std::string CodeGen::generate(std::vector<stmt_t>& prog, const std::vector<std::string>& asmIncludes) {
+inline std::string Codegen::generate(std::vector<stmt_t>& prog, const std::vector<std::string>& asmIncludes) {
   out.clear();
   needInit = false;
   for (auto* s : sema.globals) {

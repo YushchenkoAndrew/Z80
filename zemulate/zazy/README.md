@@ -7,7 +7,7 @@ conventions, `RST 0x10` for characters, your routines for the console and LCD, a
 function keeps its `func name(...) -> type;` header comment.
 
 ```
- foo.zz --> Preprocessor --> Lexer/Parser --> Sema (types, folding) --> CodeGen --> foo.z80
+ foo.zz --> Preprocessor --> Lexer/Parser --> Semantic (types, folding) --> Codegen --> foo.z80
            #include #define      AST            width rules, lowering      peephole + JR/JP relaxation
 ```
 
@@ -115,24 +115,24 @@ zazy is also a library, and the command line compiler keeps building on its own.
   definitions of one name (say `Utils::IsAlpha`) in two files of one program are silently merged by the linker.
 
 ```
-lib/zazy/                  <- a git submodule or a copy of this folder
+zazy/                  <- a git submodule or a copy of this folder
   api/zazy/zazy.h          <- the API: compileFile / compileText -> { ok, asmText, messages{file,line,col,error,text} }
   api/zazy/Driver.h        <- glue: buildToAsm("x.zz", project) writes x.z80 next to it with INCLUDE paths relative to it
-  src/Api.cpp, src/Lexer/Lexer.cpp    <- the two files to compile into the host (or: make libzazy.a)
+  src/Api.cpp                         <- the one file to compile into the host (everything else is header only; or: make libzazy.a)
   lib/zazy.zh, lib/MATH.z80           <- read at run time (Options::libDir)
 ```
 
-* Your Makefile compiles everything in one `g++` call: add `lib/zazy/src/Api.cpp lib/zazy/src/Lexer/Lexer.cpp` to the sources and
-  **`-I./lib/zazy/api` only**. Never `-I./lib/zazy`. `examples/embed/Makefile` is that change applied to the emulator's Makefile, plus a
+* Your Makefile compiles everything in one `g++` call: add `zazy/src/Api.cpp` to the sources and
+  **`-I./zazy/api` only**. Never `-I./zazy`. `examples/embed/Makefile` is that change applied to the emulator's Makefile, plus a
   `make zazy` target that builds the command line compiler alone (`build/zazy`).
-* Static library instead: `make -C lib/zazy libzazy.a`, link it with `-pthread`.
-* CMake: `add_subdirectory(lib/zazy)` and `target_link_libraries(emulator PRIVATE zazy::zazy)`. As a subproject only the library is built;
+* Static library instead: `make -C zazy libzazy.a`, link it with `-pthread`.
+* CMake: `add_subdirectory(zazy)` and `target_link_libraries(emulator PRIVATE zazy::zazy)`. As a subproject only the library is built;
   as the top level project (`cmake -S . -B build`) you also get the `zazy` executable, and `cmake --install` puts `lib/` where the executable finds it
   (`bin/zazy` looks in `../share/zazy/lib`).
 * Calls are serialised by a mutex, so compiling from a task thread is fine. Errors are returned as data, nothing is printed by the library.
 * `examples/embed/App_Compile.cpp` is the whole change of the emulator's `App::Compile`; `tests/embed.cpp` is a host program that checks all of it
   (it even defines its own `Utils`, `Token` and `Lexer` on purpose).
-* The browser build (`em++`): zazy reads `zazy.zh` at run time, so the Makefile preloads `lib/zazy/lib/` into the virtual file system (not tried here, I have no emscripten).
+* The browser build (`em++`): zazy reads `zazy.zh` at run time, so the Makefile preloads `zazy/lib/` into the virtual file system (not tried here, I have no emscripten).
 
 ## Keyboard input (stdin)
 
@@ -254,7 +254,7 @@ These were found while testing; the compiler works around all of them.
 ## Layout
 
 ```
-src/Lexer src/Preprocessor src/Parser src/Sema src/CodeGen   the compiler (header only, plus Lexer.cpp)
+src/Lexer.h Token.h Preprocessor.h Parser/ Semantic.h Symbols.h Codegen/   the compiler (header only)
 src/Compiler.h src/Main.cpp src/Repl.h                      driver (command line)
 src/Api.cpp api/zazy/zazy.h api/zazy/Driver.h               library API for host programs, CMakeLists.txt, `make libzazy.a`, examples/embed/
 lib/zazy.zh                                                 bindings of your asm routines

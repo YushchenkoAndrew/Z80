@@ -11,7 +11,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Threads REQUIRED)
 
-add_library(zazy STATIC src/Api.cpp src/Lexer/Lexer.cpp)
+add_library(zazy STATIC src/Api.cpp)
 add_library(zazy::zazy ALIAS zazy)
 target_include_directories(zazy PUBLIC  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/api>)   # what the host sees: zazy/zazy.h only
 target_link_libraries(zazy PUBLIC Threads::Threads)

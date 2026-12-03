@@ -20,10 +20,10 @@ private:
       if (x->kind == Expr::Literal::STR) printf("string \"%s\"%s\n", x->bytes.c_str(), ty(e).c_str());
       else printf("literal %d%s\n", x->value, ty(e).c_str());
     } else if (auto* x = as<Expr::Var>(e)) printf("var %s%s\n", x->name.c_str(), ty(e).c_str());
-    else if (auto* x = as<Expr::Unary>(e)) { printf("unary %s%s\n", TokenName(x->op), ty(e).c_str()); expr(x->e.get(), d + 1); }
-    else if (auto* x = as<Expr::Suffix>(e)) { printf("suffix %s%s\n", TokenName(x->op), ty(e).c_str()); expr(x->e.get(), d + 1); }
-    else if (auto* x = as<Expr::Binary>(e)) { printf("binary %s%s\n", TokenName(x->op), ty(e).c_str()); expr(x->l.get(), d + 1); expr(x->r.get(), d + 1); }
-    else if (auto* x = as<Expr::Assign>(e)) { printf("assign %s%s\n", TokenName(x->op), ty(e).c_str()); expr(x->target.get(), d + 1); expr(x->value.get(), d + 1); }
+    else if (auto* x = as<Expr::Unary>(e)) { printf("unary %s%s\n", Token::Name(x->op), ty(e).c_str()); expr(x->e.get(), d + 1); }
+    else if (auto* x = as<Expr::Suffix>(e)) { printf("suffix %s%s\n", Token::Name(x->op), ty(e).c_str()); expr(x->e.get(), d + 1); }
+    else if (auto* x = as<Expr::Binary>(e)) { printf("binary %s%s\n", Token::Name(x->op), ty(e).c_str()); expr(x->l.get(), d + 1); expr(x->r.get(), d + 1); }
+    else if (auto* x = as<Expr::Assign>(e)) { printf("assign %s%s\n", Token::Name(x->op), ty(e).c_str()); expr(x->target.get(), d + 1); expr(x->value.get(), d + 1); }
     else if (auto* x = as<Expr::Ternary>(e)) { printf("ternary%s\n", ty(e).c_str()); expr(x->cond.get(), d + 1); expr(x->a.get(), d + 1); expr(x->b.get(), d + 1); }
     else if (auto* x = as<Expr::Comma>(e)) { printf("comma%s\n", ty(e).c_str()); expr(x->l.get(), d + 1); expr(x->r.get(), d + 1); }
     else if (auto* x = as<Expr::Group>(e)) { printf("group%s\n", ty(e).c_str()); expr(x->e.get(), d + 1); }

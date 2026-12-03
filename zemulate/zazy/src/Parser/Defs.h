@@ -1,5 +1,5 @@
 #pragma once
-#include "../Lexer/Lexer.h"
+#include "../Lexer.h"
 #include "../Types/Types.h"
 #include "../Utils/Diag.h"
 

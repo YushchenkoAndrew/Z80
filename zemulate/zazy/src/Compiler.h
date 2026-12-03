@@ -1,14 +1,14 @@
 #pragma once
-#include "Preprocessor/Preprocessor.h"
+#include "Preprocessor.h"
 #include "Parser/Parser.h"
 #include "Parser/Printer.h"
-#include "Sema/Sema.h"
-#include "CodeGen/CodeGen.h"
+#include "Semantic.h"
+#include "Codegen/Codegen.h"
 
 namespace Zazy {
 
 struct CompileOptions {
-  CodeGen::Options cg;
+  Codegen::Options cg;
   bool stdlib = true;
   std::string libDir;                       // folder with zazy.zh
   std::vector<std::string> includeDirs;
@@ -43,12 +43,12 @@ inline bool Compile(const std::string& name, const std::string* text, const Comp
   auto prog = parser.parse();
   if (Diag::errorCount()) { Diag::flush(); return false; }
 
-  Sema sema;
+  Semantic sema;
   if (!sema.run(prog)) { Diag::flush(); return false; }
   if (o.dumpAst) Printer::print(prog);
 
   try {
-    CodeGen cg(sema, o.cg);
+    Codegen cg(sema, o.cg);
     asmOut = cg.generate(prog, pp.asmIncludes);
   } catch (std::exception& e) {
     Diag::plain(e.what());

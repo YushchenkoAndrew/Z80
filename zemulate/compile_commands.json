@@ -117,22 +117,5 @@
     ],
     "directory": "/home/mortis/HardDisk/Program/Assembler/Z80/zemulate",
     "output": "build/zemulate"
-  },
-  {
-    "file": "zazy/src/Lexer/Lexer.cpp",
-    "arguments": [
-      "/nix/store/ifybrwbk9v444cbc1nw2w40l7dfkxpjd-gcc-wrapper-16.2.0/bin/g++",
-      "zazy/src/Lexer/Lexer.cpp",
-      "-I./",
-      "-I./zazy/api",
-      "-std=c++17",
-      "-march=x86-64",
-      "-O2",
-      "-ggdb",
-      "-o",
-      "build/zemulate"
-    ],
-    "directory": "/home/mortis/HardDisk/Program/Assembler/Z80/zemulate",
-    "output": "build/zemulate"
   }
 ]

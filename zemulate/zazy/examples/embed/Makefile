@@ -9,7 +9,7 @@ LUA_SOURCE=$(SOURCE)/lua
 # zazy lives in lib/zazy (copy or submodule). Its own includes are relative, so the only thing it needs
 # from the outside is the folder with zazy/zazy.h. Do NOT add -I./lib/zazy, that would put its src/ and include/ in front of yours.
 ZAZY_DIR=lib/zazy
-ZAZY_SRC=$(ZAZY_DIR)/src/Api.cpp $(ZAZY_DIR)/src/Lexer/Lexer.cpp
+ZAZY_SRC=$(ZAZY_DIR)/src/Api.cpp
 ZAZY_INC=-I./$(ZAZY_DIR)/api
 
 DIRS=Bus Editor Window
@@ -61,6 +61,6 @@ run:
 # the zazy command line compiler on its own (build/zazy), it does not depend on the emulator at all
 zazy:
 	if [ ! -d "./build" ]; then mkdir $(OUTPUT_GCC); fi
-	$(GCC) -std=c++17 -O2 $(ZAZY_DIR)/src/Main.cpp $(ZAZY_DIR)/src/Lexer/Lexer.cpp -o $(OUTPUT_GCC)/zazy
+	$(GCC) -std=c++17 -O2 $(ZAZY_DIR)/src/Main.cpp -o $(OUTPUT_GCC)/zazy
 
 .PHONY: all init debug dev run zazy
