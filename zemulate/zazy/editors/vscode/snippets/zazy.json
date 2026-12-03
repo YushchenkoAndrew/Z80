@@ -1,0 +1,23 @@
+{
+  "main": { "prefix": "main", "body": ["void main() {", "\t$0", "}"], "description": "main(): re-run by the event loop" },
+  "setup": { "prefix": "setup", "body": ["void setup() {", "\t$0", "}"], "description": "setup(): runs once after reset (globals are initialised first)" },
+  "func": { "prefix": "fn", "body": ["${1:uint8_t} ${2:name}(${3:uint8_t a}) {", "\t$0", "}"], "description": "function" },
+  "interrupt": { "prefix": "interrupt", "body": ["interrupt void ${1:handler}() asm(\"${2:@RTC_ALARM_EXEC}\") {", "\t$0", "}"], "description": "interrupt handler with a fixed label (saves/restores the registers it touches)" },
+  "if": { "prefix": "if", "body": ["if (${1:cond}) {", "\t$0", "}"] },
+  "ifelse": { "prefix": "ifelse", "body": ["if (${1:cond}) {", "\t$2", "} else {", "\t$0", "}"] },
+  "for": { "prefix": "for", "body": ["for (${1:uint8_t} ${2:i} = 0; $2 < ${3:n}; $2++) {", "\t$0", "}"] },
+  "while": { "prefix": "while", "body": ["while (${1:cond}) {", "\t$0", "}"] },
+  "do": { "prefix": "do", "body": ["do {", "\t$0", "} while (${1:cond});"] },
+  "switch": { "prefix": "switch", "body": ["switch (${1:value}) {", "case ${2:0}:", "\t$0", "\tbreak;", "default:", "\tbreak;", "}"] },
+  "struct": { "prefix": "struct", "body": ["struct ${1:Name} {", "\t${2:uint8_t} ${3:field};", "};"] },
+  "enum": { "prefix": "enum", "body": ["enum ${1:Name} {", "\t${2:A},", "\t${3:B},", "};"] },
+  "typedef fn": { "prefix": "typedeffn", "body": "typedef ${1:void} (*${2:name_t})(${3:void});", "description": "function pointer type" },
+  "extern": { "prefix": "externasm", "body": "extern ${1:void} ${2:name}(${3:uint8_t v}) asm(\"${4:@LABEL}\", in(${5:A}), clobber(${6:AF}));", "description": "bind a hand written asm routine" },
+  "asm": { "prefix": "asm", "body": ["asm {", "\t$0", "}"], "description": "raw Z80 asm; {var} expands to the operand of a C variable" },
+  "include": { "prefix": "include", "body": "#include \"${1:file.zh}\"" },
+  "define": { "prefix": "define", "body": "#define ${1:NAME} ${2:value}" },
+  "guard": { "prefix": "once", "body": "#pragma once" },
+  "float": { "prefix": "float24", "body": "float_24t ${1:x} = ${2:0.0};", "description": "float_24t variable (3 byte software float)" },
+  "float16": { "prefix": "float16", "body": "float_16t ${1:x} = ${2:0.0h};", "description": "float_16t variable (IEEE half)" },
+  "at": { "prefix": "ioport", "body": "uint8_t ${1:port} __at(${2:0x7000});", "description": "variable pinned to an address (memory mapped I/O)" }
+}

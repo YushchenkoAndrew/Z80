@@ -1,0 +1,6 @@
+// helpers
+struct Point { uint8_t x; uint8_t y; };
+typedef struct Point point_t;
+extern void lcd_putc2(uint8_t c) asm("@LCD_OUT", in(A), clobber(AF));
+/// adds two numbers
+uint16_t add(uint16_t a, uint16_t b);

@@ -1,0 +1,53 @@
+;; @SCAN_CODE_ASCII test driver: every scan code (0..255) under 24 modifier states -> 0x9000 + combo * 256 + code
+INCLUDE "../../lib/DEFS.z80"
+ORG 0x0000
+  LD SP, 0x5FFF
+  JP TEST
+ORG 0x0010
+  OUT (0x00), A
+  RET
+ORG 0x0100
+_INTR_LOCK:
+  DI
+  PUSH AF
+  PUSH HL
+  LD HL, PTR_INTR_LOCK
+  INC (HL)
+  POP HL
+  POP AF
+  RET
+_INTR_UNLOCK:
+  PUSH AF
+  PUSH HL
+  LD HL, PTR_INTR_LOCK
+  DEC (HL)
+  JR NZ, _INTR_UNLOCK_end-$
+  EI
+_INTR_UNLOCK_end:
+  POP HL
+  POP AF
+  RET
+INCLUDE "../../lib/KEYBOARD.z80"
+INCLUDE "../../lib/EVENT_LOOP.z80"
+
+TEST:
+  CALL _SCAN_CODE_INIT  ; all keys up, empty stdin, echo listener
+  LD HL, 0
+  CALL @STDIN_LISTEN    ; no listener: the chars stay in the buffer, the test drains it itself
+  LD DE, 0x9000         ; where the typed chars go
+  LD B, 48              ; number of keyboard interrupts to simulate (IN returns the next scan code)
+TEST_irq:
+  PUSH BC
+  CALL @SCAN_CODE_IM    ; one keyboard interrupt
+TEST_drain:
+  CALL @STDIN_GET       ; take what the interrupt typed
+  JR NC, TEST_next-$    ; nothing (more): next interrupt
+  LD (DE), A            ; remember the char
+  INC DE
+  JR TEST_drain-$
+TEST_next:
+  POP BC
+  DJNZ TEST_irq-$
+  LD A, 0xEE
+  LD (0x8FFF), A        ; done marker
+  HALT

@@ -1,0 +1,9 @@
+;; Print the character in A to the LCD.
+;; in: A = character
+@LCD_OUT:
+    PUSH AF
+    POP AF
+    RET
+
+_LCD_INIT:
+    RET

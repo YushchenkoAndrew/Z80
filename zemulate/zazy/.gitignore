@@ -1,0 +1,12 @@
+# build products
+*.o
+/zazy
+/libzazy.a
+/build/
+/tests/embed
+/tools/z80run
+/tools/z80bench
+/tools/z80call
+# VS Code extension
+*.vsix
+node_modules/

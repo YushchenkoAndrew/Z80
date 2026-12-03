@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <!-- ring, open at the top right where the bolt breaks out -->
+  <path d="M13.2 3.9A6.7 6.7 0 1 1 9.3 1.4" fill="none" stroke="#1f6fc9" stroke-width="1.2" stroke-linecap="round"/>
+  <!-- lightning bolt -->
+  <path d="M9.5 2.6 5.3 8.5H7.9L6.7 13.4 11 7.3H8.4Z" fill="#1f6fc9" stroke="#1f6fc9" stroke-width="0.6" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,20 @@
+#include "util.zh"
+
+point_t origin;
+struct Point pts[3];
+
+uint16_t add(uint16_t a, uint16_t b) {
+  return a + b;
+}
+
+void main() {
+  uint8_t local = 5;
+  origin.x = local;
+  pts[1].y = 2;
+  uint16_t r = add(1, 2);
+  asm {
+    LD A,({local})
+    CALL @LCD_OUT
+  }
+  lcd_putc2(r);
+}

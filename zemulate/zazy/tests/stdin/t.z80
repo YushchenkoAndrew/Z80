@@ -1,0 +1,270 @@
+;; stdin test driver: standalone image (no INIT.z80). Results are written to RAM at 0x8000, echo goes to stdout.
+INCLUDE "../../lib/DEFS.z80"
+ORG 0x0000
+  LD SP, 0x5FFF         ; Stack
+  JP TEST               ; Run the test
+ORG 0x0010
+  OUT (0x00), A         ; RST 0x10 = print the char on the "terminal" (stdout of z80run)
+  RET
+ORG 0x0100
+_INTR_LOCK:             ; same as INIT.z80
+  DI
+  PUSH AF
+  PUSH HL
+  LD HL, PTR_INTR_LOCK
+  INC (HL)
+  POP HL
+  POP AF
+  RET
+_INTR_UNLOCK:
+  PUSH AF
+  PUSH HL
+  LD HL, PTR_INTR_LOCK
+  DEC (HL)
+  JR NZ, _INTR_UNLOCK_end-$
+  EI
+_INTR_UNLOCK_end:
+  POP HL
+  POP AF
+  RET
+INCLUDE "../../lib/KEYBOARD.z80"
+INCLUDE "../../lib/EVENT_LOOP.z80"
+
+RSLT   EQU 0x8000       ; results
+R_CONT EQU 0x8030       ; where RUN continues (2 bytes)
+R_LP   EQU 0x8032       ; write pointer of the custom listener (2 bytes)
+A1     EQU 0x8100       ; T3: drained chars
+A2     EQU 0x8200       ; T4: wrapped chars
+A3     EQU 0x8300       ; T5: chars of the custom listener
+
+;; lowest priority task: leave the event loop and continue the test
+STOP:
+  LD SP, 0x5FF0         ; Forget whatever the event loop left on the stack
+  LD HL, (R_CONT)       ; Continuation
+  JP (HL)
+
+;; RUN: HL = continuation; run the event loop until everything queued has been executed
+RUN:
+  LD (R_CONT), HL
+  LD A, EVENT_PRIO_BG
+  LD HL, STOP
+  CALL _EVENT_PUSH
+  JP @EVENT_LOOP
+
+;; custom listener: appends every char to the array at (R_LP)
+MYLIS:
+  CALL @STDIN_GET
+  RET NC
+  LD HL, (R_LP)
+  LD (HL), A
+  INC HL
+  LD (R_LP), HL
+  JR MYLIS-$
+
+TEST:
+  XOR A
+  LD (PTR_INTR_LOCK), A
+  LD (TASK_BUF), A
+  LD (PTR_KEY_RELEASE), A
+  LD HL, A3
+  LD (R_LP), HL
+  CALL _SCAN_CODE_INIT  ; resets keys + stdin (default listener = echo)
+
+  ; ---- T0: registers are kept
+  LD BC, 0x1234
+  LD DE, 0x5678
+  LD HL, 0x9ABC
+  LD A, "Z"
+  CALL _ACK_STDIN
+  LD (RSLT+32), BC
+  LD (RSLT+34), DE
+  LD (RSLT+36), HL
+  LD (RSLT+38), A          ; expect 'Z'
+  LD BC, 0x1234
+  LD DE, 0x5678
+  LD HL, 0x9ABC
+  CALL @STDIN_GET       ; takes the Z out again
+  LD (RSLT+40), BC
+  LD (RSLT+42), DE
+  LD (RSLT+44), HL
+  LD (RSLT+46), A          ; expect 'Z'
+  LD A, (PTR_STDIN_PENDING)
+  LD (RSLT+47), A          ; expect 1 (the dispatch for Z is still queued)
+  LD HL, T0_run
+  JP RUN
+T0_run:                 ; echo listener finds the buffer empty -> prints nothing, clears PENDING
+
+  ; ---- T1: three chars -> count 3, one wake-up queued
+  LD A, "A"
+  CALL _ACK_STDIN
+  LD A, "B"
+  CALL _ACK_STDIN
+  LD A, "C"
+  CALL _ACK_STDIN
+  CALL @STDIN_COUNT
+  LD (RSLT+0), A           ; expect 3
+  LD A, (TASK_BUF)
+  LD (RSLT+1), A           ; expect 1 (one dispatch for three chars)
+  LD A, (PTR_STDIN_PENDING)
+  LD (RSLT+2), A           ; expect 1
+  CALL @STDIN_PEEK
+  LD (RSLT+3), A           ; expect 'A', peek does not consume
+  CALL @STDIN_COUNT
+  LD (RSLT+4), A           ; expect 3
+  LD HL, T2
+  JP RUN                ; the echo listener prints "ABC"
+T2:
+  LD A, (PTR_STDIN_PENDING)
+  LD (RSLT+5), A           ; expect 0
+  CALL @STDIN_COUNT
+  LD (RSLT+6), A           ; expect 0
+  CALL @STDIN_GET
+  LD (RSLT+7), A           ; expect 0 on empty
+  CALL @STDIN_GET
+  LD A, 0
+  ADC A, 0              ; A = carry flag of the empty GET
+  LD (RSLT+8), A           ; expect 0
+
+  ; ---- T3: fill 300 chars, only 255 fit; the rest is dropped
+  LD DE, 300
+  LD C, 0x21
+T3_fill:
+  LD A, C
+  CALL _ACK_STDIN
+  INC C
+  LD A, C
+  CP 0x7F
+  JR NZ, T3_skip-$
+  LD C, 0x21
+T3_skip:
+  DEC DE
+  LD A, D
+  OR E
+  JR NZ, T3_fill-$
+  CALL @STDIN_COUNT
+  LD (RSLT+9), A           ; expect 255
+  LD HL, A1
+T3_drain:
+  CALL @STDIN_GET
+  JR NC, T3_done-$
+  LD (HL), A
+  INC HL
+  JR T3_drain-$
+T3_done:
+  LD (RSLT+10), HL         ; expect A1 + 255
+  CALL @STDIN_COUNT
+  LD (RSLT+12), A          ; expect 0
+  LD HL, T3_run
+  JP RUN
+T3_run:
+
+  ; ---- T4: the indexes wrap: start 3 chars before the end of the page
+  LD A, 253
+  LD (PTR_STDIN_BUF_BGN), A
+  LD (PTR_STDIN_BUF_END), A
+  LD A, (PTR_STDIN_BUF_BGN)
+  LD (RSLT+13), A          ; expect 253
+  LD HL, A2
+  LD DE, T4_text
+T4_push:
+  LD A, (DE)
+  OR A
+  JR Z, T4_pushed-$
+  CALL _ACK_STDIN
+  INC DE
+  JR T4_push-$
+T4_pushed:
+  LD A, (PTR_STDIN_BUF_END)
+  LD (RSLT+14), A          ; expect 2 (253 + 5 = 258 -> 2)
+  CALL @STDIN_COUNT
+  LD (RSLT+15), A          ; expect 5 although tail < head
+T4_drain:
+  CALL @STDIN_GET
+  JR NC, T4_done-$
+  LD (HL), A
+  INC HL
+  JR T4_drain-$
+T4_done:
+  LD HL, T4_run
+  JP RUN
+T4_text:
+  db "VWXYZ", 0
+T4_run:
+
+  ; ---- T5: custom listener, old one is returned
+  LD HL, MYLIS
+  CALL @STDIN_LISTEN
+  LD (RSLT+16), DE         ; expect @STDIN_ECHO
+  LD A, "1"
+  CALL _ACK_STDIN
+  LD A, "2"
+  CALL _ACK_STDIN
+  LD HL, T5_run
+  JP RUN                ; MYLIS stores "12", nothing is printed
+T5_run:
+  ; no listener: chars wait, nothing is queued
+  LD HL, 0
+  CALL @STDIN_LISTEN
+  LD (RSLT+18), DE         ; expect MYLIS
+  LD A, "x"
+  CALL _ACK_STDIN
+  LD A, "y"
+  CALL _ACK_STDIN
+  LD A, (TASK_BUF)
+  LD (RSLT+20), A          ; expect 0
+  LD A, (PTR_STDIN_PENDING)
+  LD (RSLT+21), A          ; expect 0
+  CALL @STDIN_COUNT
+  LD (RSLT+22), A          ; expect 2
+  ; type-ahead: installing a listener wakes it
+  LD HL, MYLIS
+  CALL @STDIN_LISTEN
+  LD A, (TASK_BUF)
+  LD (RSLT+23), A          ; expect 1
+  LD HL, T5b_run
+  JP RUN                ; MYLIS stores "xy"
+T5b_run:
+
+  ; ---- T6: full event queue -> no wake-up, retried with the next char
+  LD A, 85
+  LD (TASK_BUF), A      ; pretend the queue is full
+  LD A, "q"
+  CALL _ACK_STDIN
+  LD A, (PTR_STDIN_PENDING)
+  LD (RSLT+24), A          ; expect 0
+  XOR A
+  LD (TASK_BUF), A      ; queue is empty again
+  LD A, "r"
+  CALL _ACK_STDIN
+  LD A, (PTR_STDIN_PENDING)
+  LD (RSLT+25), A          ; expect 1
+  LD HL, T6_run
+  JP RUN                ; MYLIS stores "qr"
+T6_run:
+
+  ; ---- T7: through the keyboard interrupt handler (IN (0x40) returns 0x1C = key 'a')
+  LD HL, 0
+  CALL @STDIN_LISTEN    ; keep the chars in the buffer
+  CALL @SCAN_CODE_IM    ; 'a' pressed
+  CALL @STDIN_GET
+  LD (RSLT+26), A          ; expect 'a'
+  CALL @SCAN_CODE_IM    ; auto repeat (HOLD): still a char
+  CALL @STDIN_COUNT
+  LD (RSLT+27), A          ; expect 1
+  LD A, 0xF0
+  LD (PTR_KEY_RELEASE), A
+  CALL @SCAN_CODE_IM    ; key released: no char
+  CALL @STDIN_COUNT
+  LD (RSLT+28), A          ; expect 1
+  LD A, (KEY_SHIFT)     ; (state area, only to see that nothing crashed)
+  LD A, (SCAN_KEY_STATE + 0x1C)
+  AND 3
+  LD (RSLT+29), A          ; expect 0 (RELEASED = 000)
+  ; ---- T8: flush
+  CALL @STDIN_FLUSH
+  CALL @STDIN_COUNT
+  LD (RSLT+30), A          ; expect 0
+
+  LD A, 0xEE
+  LD (RSLT+31), A          ; done marker
+  HALT

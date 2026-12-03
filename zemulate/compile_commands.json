@@ -1,0 +1,138 @@
+[
+  {
+    "file": "src/Main.cpp",
+    "arguments": [
+      "/nix/store/ifybrwbk9v444cbc1nw2w40l7dfkxpjd-gcc-wrapper-16.2.0/bin/g++",
+      "src/Main.cpp",
+      "-I./",
+      "-I./zazy/api",
+      "-std=c++17",
+      "-march=x86-64",
+      "-O2",
+      "-ggdb",
+      "-o",
+      "build/zemulate"
+    ],
+    "directory": "/home/mortis/HardDisk/Program/Assembler/Z80/zemulate",
+    "output": "build/zemulate"
+  },
+  {
+    "file": "src/Bus/Bus.cpp",
+    "arguments": [
+      "/nix/store/ifybrwbk9v444cbc1nw2w40l7dfkxpjd-gcc-wrapper-16.2.0/bin/g++",
+      "src/Bus/Bus.cpp",
+      "-I./",
+      "-I./zazy/api",
+      "-std=c++17",
+      "-march=x86-64",
+      "-O2",
+      "-ggdb",
+      "-o",
+      "build/zemulate"
+    ],
+    "directory": "/home/mortis/HardDisk/Program/Assembler/Z80/zemulate",
+    "output": "build/zemulate"
+  },
+  {
+    "file": "src/Editor/Editor.cpp",
+    "arguments": [
+      "/nix/store/ifybrwbk9v444cbc1nw2w40l7dfkxpjd-gcc-wrapper-16.2.0/bin/g++",
+      "src/Editor/Editor.cpp",
+      "-I./",
+      "-I./zazy/api",
+      "-std=c++17",
+      "-march=x86-64",
+      "-O2",
+      "-ggdb",
+      "-o",
+      "build/zemulate"
+    ],
+    "directory": "/home/mortis/HardDisk/Program/Assembler/Z80/zemulate",
+    "output": "build/zemulate"
+  },
+  {
+    "file": "src/Window/Window.cpp",
+    "arguments": [
+      "/nix/store/ifybrwbk9v444cbc1nw2w40l7dfkxpjd-gcc-wrapper-16.2.0/bin/g++",
+      "src/Window/Window.cpp",
+      "-I./",
+      "-I./zazy/api",
+      "-std=c++17",
+      "-march=x86-64",
+      "-O2",
+      "-ggdb",
+      "-o",
+      "build/zemulate"
+    ],
+    "directory": "/home/mortis/HardDisk/Program/Assembler/Z80/zemulate",
+    "output": "build/zemulate"
+  },
+  {
+    "file": "include/LuaScript.cpp",
+    "arguments": [
+      "/nix/store/ifybrwbk9v444cbc1nw2w40l7dfkxpjd-gcc-wrapper-16.2.0/bin/g++",
+      "include/LuaScript.cpp",
+      "-I./",
+      "-I./zazy/api",
+      "-std=c++17",
+      "-march=x86-64",
+      "-O2",
+      "-ggdb",
+      "-o",
+      "build/zemulate"
+    ],
+    "directory": "/home/mortis/HardDisk/Program/Assembler/Z80/zemulate",
+    "output": "build/zemulate"
+  },
+  {
+    "file": "lib/olcPixelGameEngine.cpp",
+    "arguments": [
+      "/nix/store/ifybrwbk9v444cbc1nw2w40l7dfkxpjd-gcc-wrapper-16.2.0/bin/g++",
+      "lib/olcPixelGameEngine.cpp",
+      "-I./",
+      "-I./zazy/api",
+      "-std=c++17",
+      "-march=x86-64",
+      "-O2",
+      "-ggdb",
+      "-o",
+      "build/zemulate"
+    ],
+    "directory": "/home/mortis/HardDisk/Program/Assembler/Z80/zemulate",
+    "output": "build/zemulate"
+  },
+  {
+    "file": "zazy/src/Api.cpp",
+    "arguments": [
+      "/nix/store/ifybrwbk9v444cbc1nw2w40l7dfkxpjd-gcc-wrapper-16.2.0/bin/g++",
+      "zazy/src/Api.cpp",
+      "-I./",
+      "-I./zazy/api",
+      "-std=c++17",
+      "-march=x86-64",
+      "-O2",
+      "-ggdb",
+      "-o",
+      "build/zemulate"
+    ],
+    "directory": "/home/mortis/HardDisk/Program/Assembler/Z80/zemulate",
+    "output": "build/zemulate"
+  },
+  {
+    "file": "zazy/src/Lexer/Lexer.cpp",
+    "arguments": [
+      "/nix/store/ifybrwbk9v444cbc1nw2w40l7dfkxpjd-gcc-wrapper-16.2.0/bin/g++",
+      "zazy/src/Lexer/Lexer.cpp",
+      "-I./",
+      "-I./zazy/api",
+      "-std=c++17",
+      "-march=x86-64",
+      "-O2",
+      "-ggdb",
+      "-o",
+      "build/zemulate"
+    ],
+    "directory": "/home/mortis/HardDisk/Program/Assembler/Z80/zemulate",
+    "output": "build/zemulate"
+  }
+]

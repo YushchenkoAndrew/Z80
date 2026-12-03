@@ -17,6 +17,7 @@ pkgs.mkShell {
 
     # matches `make run`, for the vendored liblua54.so
     export LD_LIBRARY_PATH="$PWD''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export PATH="$PWD/zemulate/build:$PATH"
 
     # --preload-file assets/ fails hard if the dir is missing
     make init >/dev/null 2>&1 || true

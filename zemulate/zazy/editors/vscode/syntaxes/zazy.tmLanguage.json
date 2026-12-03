@@ -1,0 +1,406 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "zazy",
+  "scopeName": "source.zazy",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#preprocessor"
+    },
+    {
+      "include": "#asm-block"
+    },
+    {
+      "include": "#asm-binding"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#chars"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#struct-enum-name"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#library"
+    },
+    {
+      "include": "#functions"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#punctuation"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.zazy",
+          "begin": "/\\*",
+          "end": "\\*/",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.zazy"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.zazy"
+            }
+          }
+        },
+        {
+          "name": "comment.line.double-slash.zazy",
+          "match": "(//).*$",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.comment.zazy"
+            }
+          }
+        }
+      ]
+    },
+    "preprocessor": {
+      "patterns": [
+        {
+          "match": "^\\s*(#)\\s*(include)\\s*(\"[^\"]*\"|<[^>]*>)",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.directive.zazy"
+            },
+            "2": {
+              "name": "keyword.control.directive.include.zazy"
+            },
+            "3": {
+              "name": "string.quoted.other.include.zazy"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(#)\\s*(define)\\s+([A-Za-z_]\\w*)(\\()?",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.directive.zazy"
+            },
+            "2": {
+              "name": "keyword.control.directive.define.zazy"
+            },
+            "3": {
+              "name": "entity.name.function.preprocessor.zazy"
+            },
+            "4": {
+              "name": "punctuation.definition.parameters.begin.zazy"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(#)\\s*(undef|ifdef|ifndef|if|elif|else|endif|pragma|error|warning)\\b",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.directive.zazy"
+            },
+            "2": {
+              "name": "keyword.control.directive.zazy"
+            }
+          }
+        },
+        {
+          "match": "\\b(defined|__VA_ARGS__|__FILE__|__LINE__)\\b",
+          "name": "support.constant.preprocessor.zazy"
+        }
+      ]
+    },
+    "asm-block": {
+      "name": "meta.embedded.block.asm.zazy",
+      "begin": "\\b(asm)\\b\\s*(\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.asm.zazy"
+        },
+        "2": {
+          "name": "punctuation.section.asm.begin.zazy"
+        }
+      },
+      "end": "(\\})",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.section.asm.end.zazy"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#asm"
+        }
+      ]
+    },
+    "asm-binding": {
+      "comment": "extern uint8_t f(uint8_t) asm(\"@LABEL\", in(A), out(A), clobber(AF)) ;  and  asm(\"text\") at file level",
+      "patterns": [
+        {
+          "match": "\\b(asm)\\b(?=\\s*\\()",
+          "name": "keyword.other.asm.zazy"
+        },
+        {
+          "match": "\\b(in|out|clobber)\\b(?=\\s*\\()",
+          "name": "keyword.other.binding.zazy"
+        },
+        {
+          "match": "\\b(AF|BC|DE|HL|IX|IY|A|B|C|D|E|H|L)\\b(?=[^\"\\n]*\\)\\s*[,);])",
+          "name": "variable.language.register.zazy"
+        }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.zazy",
+      "begin": "\"",
+      "end": "\"|$",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.begin.zazy"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.end.zazy"
+        }
+      },
+      "patterns": [
+        {
+          "match": "\\\\(x[0-9A-Fa-f]{1,2}|[0-7]{1,3}|.)",
+          "name": "constant.character.escape.zazy"
+        }
+      ]
+    },
+    "chars": {
+      "name": "string.quoted.single.zazy",
+      "match": "'(\\\\(x[0-9A-Fa-f]{1,2}|[0-7]{1,3}|.)|[^'\\\\])'",
+      "captures": {
+        "2": {
+          "name": "constant.character.escape.zazy"
+        }
+      }
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "match": "(?<![\\w.])(?:[0-9]+\\.[0-9]+(?:[eE][+-]?[0-9]+)?|\\.[0-9]+(?:[eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+)[hHfF]?\\b|(?<![\\w.])\\.[0-9]+(?:[eE][+-]?[0-9]+)?[hHfF]?",
+          "name": "constant.numeric.float.zazy"
+        },
+        {
+          "match": "\\b[0-9]+[fFhH]\\b",
+          "name": "constant.numeric.float.zazy"
+        },
+        {
+          "match": "\\b0[xX][0-9A-Fa-f]+[uUlL]*\\b",
+          "name": "constant.numeric.hex.zazy"
+        },
+        {
+          "match": "\\b0[bB][01]+[uUlL]*\\b",
+          "name": "constant.numeric.binary.zazy"
+        },
+        {
+          "match": "\\b0[oO][0-7]+[uUlL]*\\b",
+          "name": "constant.numeric.octal.zazy"
+        },
+        {
+          "match": "\\b[0-9]+[uUlL]*\\b",
+          "name": "constant.numeric.decimal.zazy"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "match": "\\b(if|else|while|do|for|switch|case|default|break|continue|return|goto)\\b",
+          "name": "keyword.control.zazy"
+        },
+        {
+          "match": "\\b(sizeof)\\b",
+          "name": "keyword.operator.sizeof.zazy"
+        },
+        {
+          "match": "\\b(static|extern|const|typedef|auto|naked|interrupt)\\b",
+          "name": "storage.modifier.zazy"
+        },
+        {
+          "match": "\\b(struct|enum)\\b",
+          "name": "storage.type.zazy"
+        },
+        {
+          "match": "\\b(__at)\\b(?=\\s*\\()",
+          "name": "storage.modifier.address.zazy"
+        },
+        {
+          "match": "\\b(true|false|NULL)\\b",
+          "name": "constant.language.zazy"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "match": "\\b(void|uint8_t|int8_t|uint16_t|int16_t|float_16t|float_24t|char|short|int)\\b",
+          "name": "storage.type.primitive.zazy"
+        },
+        {
+          "match": "\\b[A-Za-z_]\\w*_t\\b",
+          "name": "entity.name.type.typedef.zazy"
+        }
+      ]
+    },
+    "struct-enum-name": {
+      "match": "\\b(struct|enum)\\s+([A-Za-z_]\\w*)",
+      "captures": {
+        "1": {
+          "name": "storage.type.zazy"
+        },
+        "2": {
+          "name": "entity.name.type.zazy"
+        }
+      }
+    },
+    "library": {
+      "comment": "bindings from lib/zazy.zh",
+      "match": "\\b(putc|puts|inb|outb|str_print|print|bin_bcd|bcd_bin|reverse_bits|hex_display|lcd_init|lcd_clear|lcd_putc|lcd_cmd|lcd_new_line|event_push|f24_[a-z0-9_]+|f16_[a-z0-9_]+|sqrt|fabs|floor|ceil|round|trunc|sin|cos|tan|atan|atan2|exp|exp2|log|log2|log10|pow|hypot|fmod|fmin|fmax|ldexp|abs16|umin16|umax16|smin16|smax16|umulhi16|udiv16|umod16|sdiv16|smod16|udiv10|umod10|isqrt16|gcd16|stdin_get|stdin_peek|stdin_count|stdin_flush|stdin_listen)\\b(?=\\s*\\()",
+      "name": "support.function.zazy"
+    },
+    "functions": {
+      "patterns": [
+        {
+          "match": "\\b([A-Za-z_]\\w*)\\s*(?=\\()",
+          "name": "entity.name.function.zazy"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "match": "\\b[A-Z][A-Z0-9_]+\\b",
+          "name": "constant.other.zazy"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "match": "->|\\+\\+|--|<<=?|>>=?|&&|\\|\\||[<>!=]=|[-+*/%&|^]=",
+          "name": "keyword.operator.zazy"
+        },
+        {
+          "match": "[-+*/%&|^~!<>=?:]",
+          "name": "keyword.operator.zazy"
+        },
+        {
+          "match": "\\.",
+          "name": "punctuation.accessor.zazy"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "match": "[;,]",
+          "name": "punctuation.separator.zazy"
+        },
+        {
+          "match": "[{}()\\[\\]]",
+          "name": "punctuation.bracket.zazy"
+        }
+      ]
+    },
+    "asm": {
+      "patterns": [
+        {
+          "match": ";.*$",
+          "name": "comment.line.semicolon.asm.zazy"
+        },
+        {
+          "match": "//.*$",
+          "name": "comment.line.double-slash.asm.zazy"
+        },
+        {
+          "match": "\"[^\"\\n]*\"",
+          "name": "string.quoted.double.asm.zazy"
+        },
+        {
+          "match": "\\{\\s*([A-Za-z_]\\w*)\\s*\\}",
+          "name": "meta.placeholder.asm.zazy",
+          "captures": {
+            "1": {
+              "name": "variable.other.placeholder.zazy"
+            }
+          }
+        },
+        {
+          "match": "^\\s*((?:\\.|@|_)?[A-Za-z_][\\w@.]*)\\s*(:)",
+          "captures": {
+            "1": {
+              "name": "entity.name.label.asm.zazy"
+            },
+            "2": {
+              "name": "punctuation.separator.label.asm.zazy"
+            }
+          }
+        },
+        {
+          "match": "\\b(?i:ORG|EQU|DB|DW|DS|DEFB|DEFW|DEFS|INCLUDE|MACRO|ENDM|DEFINE|UNDEFINE|IFDEF|IFNDEF|ENDIF)\\b",
+          "name": "keyword.control.directive.asm.zazy"
+        },
+        {
+          "match": "\\b(?i:ADC|ADD|AND|BIT|CALL|CCF|CPDR|CPD|CPIR|CPI|CPL|CP|DAA|DEC|DI|DJNZ|EI|EXX|EX|HALT|IM|INC|INDR|IND|INIR|INI|IN|JP|JR|LDDR|LDD|LDIR|LDI|LD|NEG|NOP|OR|OTDR|OTIR|OUTD|OUTI|OUT|POP|PUSH|RES|RETI|RETN|RET|RLCA|RLC|RLA|RLD|RL|RRCA|RRC|RRA|RRD|RR|RST|SBC|SCF|SET|SLA|SRA|SRL|SUB|XOR)\\b",
+          "name": "keyword.mnemonic.asm.zazy"
+        },
+        {
+          "match": "\\b(?i:AF'|AF|BC|DE|HL|IXH|IXL|IYH|IYL|IX|IY|SP|PC|[ABCDEHLIR])\\b'?",
+          "name": "variable.language.register.asm.zazy"
+        },
+        {
+          "match": "\\b(?i:NZ|NC|PO|PE|[ZPM])\\b(?=\\s*,)",
+          "name": "constant.language.condition.asm.zazy"
+        },
+        {
+          "match": "\\b0[xX][0-9A-Fa-f]+\\b|\\$[0-9A-Fa-f]+\\b|\\b[0-9][0-9A-Fa-f]*[hH]\\b",
+          "name": "constant.numeric.hex.asm.zazy"
+        },
+        {
+          "match": "\\b0[bB][01]+\\b|%[01]+\\b",
+          "name": "constant.numeric.binary.asm.zazy"
+        },
+        {
+          "match": "\\b[0-9]+\\b",
+          "name": "constant.numeric.decimal.asm.zazy"
+        },
+        {
+          "match": "[@_.][A-Za-z_][\\w@.]*|\\b[A-Z_][A-Z0-9_]{2,}\\b",
+          "name": "variable.other.label.asm.zazy"
+        },
+        {
+          "match": "\\$",
+          "name": "variable.language.here.asm.zazy"
+        },
+        {
+          "match": "[-+*/%&|^~<>]",
+          "name": "keyword.operator.asm.zazy"
+        }
+      ]
+    }
+  }
+}

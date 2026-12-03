@@ -1,0 +1,177 @@
+{
+  "name": "zazy",
+  "displayName": "zazy - Z80 C-like language",
+  "description": "Syntax highlighting (with embedded Z80 asm), completion, go to definition, hover, signature help, outline and diagnostics for the zazy compiler.",
+  "version": "0.2.1",
+  "publisher": "mortis",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Linters"
+  ],
+  "keywords": [
+    "z80",
+    "zazy",
+    "assembler",
+    "compiler"
+  ],
+  "main": "./src/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "languages": [
+      {
+        "id": "zazy",
+        "aliases": [
+          "zazy",
+          "Zazy"
+        ],
+        "extensions": [
+          ".zz",
+          ".zh"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./resources/icons/zazy-light.svg",
+          "dark": "./resources/icons/zazy-dark.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "zazy",
+        "scopeName": "source.zazy",
+        "path": "./syntaxes/zazy.tmLanguage.json",
+        "embeddedLanguages": {
+          "meta.embedded.block.asm.zazy": "z80"
+        }
+      }
+    ],
+    "snippets": [
+      {
+        "language": "zazy",
+        "path": "./snippets/zazy.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "zazy.compile",
+        "title": "zazy: Compile current file",
+        "icon": "$(play)"
+      },
+      {
+        "command": "zazy.compileAndOpen",
+        "title": "zazy: Compile and open the generated asm"
+      },
+      {
+        "command": "zazy.showOutput",
+        "title": "zazy: Show compiler output"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "zazy.compile",
+          "when": "editorLangId == zazy",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "zazy",
+      "properties": {
+        "zazy.compilerPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path of the zazy compiler. Empty = the one bundled in the extension (bin/zazy), else `zazy` from PATH."
+        },
+        "zazy.libPath": {
+          "type": "string",
+          "default": "",
+          "description": "Folder containing zazy.zh. Defaults to <compiler folder>/lib, <workspace>/lib, then the copy bundled with this extension."
+        },
+        "zazy.includePaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Extra #include search folders (-I). ${workspaceFolder} is expanded."
+        },
+        "zazy.defines": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Macros passed to the compiler (-D NAME or NAME=VALUE)."
+        },
+        "zazy.mode": {
+          "type": "string",
+          "enum": [
+            "init",
+            "bare"
+          ],
+          "default": "init",
+          "description": "init: link against your Init.z80 (setup()/main()). bare: minimal reset code (--bare)."
+        },
+        "zazy.initPath": {
+          "type": "string",
+          "default": "",
+          "description": "INCLUDE path of your Init.z80 (--init). Empty = compiler default."
+        },
+        "zazy.mathPath": {
+          "type": "string",
+          "default": "",
+          "description": "INCLUDE path of your Math.z80 (--math). Empty = compiler default."
+        },
+        "zazy.dataBase": {
+          "type": "string",
+          "default": "",
+          "description": "RAM address of global variables (--data-base), e.g. 0x8000."
+        },
+        "zazy.cwd": {
+          "type": "string",
+          "default": "",
+          "description": "Working directory for the compiler (INCLUDE paths in the generated asm are relative to it). Defaults to the first workspace folder."
+        },
+        "zazy.extraArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Extra command line arguments for the compiler."
+        },
+        "zazy.implicitStdlib": {
+          "type": "boolean",
+          "default": true,
+          "description": "Offer the symbols of zazy.zh everywhere, like the compiler does."
+        },
+        "zazy.diagnostics": {
+          "type": "string",
+          "enum": [
+            "off",
+            "onSave",
+            "onType"
+          ],
+          "default": "onSave",
+          "description": "When to run the compiler to report errors and warnings."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node test/test.js",
+    "package": "vsce package"
+  },
+  "devDependencies": {},
+  "repository": {
+    "type": "git",
+    "url": "local"
+  },
+  "icon": "resources/icons/zazy.png"
+}
