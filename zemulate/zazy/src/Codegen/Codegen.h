@@ -1,6 +1,7 @@
 #pragma once
 #include "../Semantic.h"
 #include "Ins.h"
+#include "Opt.h"
 #include "Runtime.h"
 #include <regex>
 
@@ -29,6 +30,7 @@ public:
     std::string mathPath = "src/lib/Math.z80"; // INCLUDE path of Math.z80 (@MUL16x8 / @DIV8 / @DIV16x8), added when the generated code calls them
     uint32_t dataBase = 0x8000;            // where global variables live
     std::string source = "";               // shown in the header
+    int optLevel = 0;                      // 0 = as written, 1 = small (compact runtime), 2 = same optimiser with the unrolled runtime, 3 = fastest (a function can override it: #pragma optimize)
   };
 
   Codegen(Semantic& s, const Options& o): sema(s), opt(o) {}
@@ -63,12 +65,12 @@ private:
   static int W(const Type* t) { return t->isScalar() ? (int)t->width() : 0; }
 
   void I(const std::string& op, const std::string& a = "", const std::string& b = "", const std::string& c = "") {
-    Ins i; i.op = op; i.a = a; i.b = b; if (opt.comments) i.cmt = c;
+    Ins i; i.op = op; i.a = a; i.b = b; if (opt.comments) i.cmt = c; i.lvl = (int8_t)stmtLvl;
     code.push_back(i);
   }
-  void L(const std::string& name) { Ins i; i.kind = Ins::LABEL; i.op = name; code.push_back(i); }
-  void J(const std::string& cc, const std::string& target) { Ins i; i.kind = Ins::BRANCH; i.op = "JP"; i.a = cc; i.b = target; code.push_back(i); }
-  void DJ(const std::string& target) { Ins i; i.kind = Ins::BRANCH; i.op = "DJNZ"; i.b = target; code.push_back(i); }
+  void L(const std::string& name) { Ins i; i.kind = Ins::LABEL; i.op = name; i.lvl = (int8_t)stmtLvl; code.push_back(i); }
+  void J(const std::string& cc, const std::string& target) { Ins i; i.kind = Ins::BRANCH; i.op = "JP"; i.a = cc; i.b = target; i.lvl = (int8_t)stmtLvl; code.push_back(i); }
+  void DJ(const std::string& target) { Ins i; i.kind = Ins::BRANCH; i.op = "DJNZ"; i.b = target; i.lvl = (int8_t)stmtLvl; code.push_back(i); }
   void RAW(const std::string& t) { Ins i; i.kind = Ins::RAW; i.op = t; code.push_back(i); }
   std::string newL(const char* tag = "L") { return "@" + fnBase + "__" + tag + std::to_string(lblSeq++); }
 
@@ -326,9 +328,8 @@ private:
     if (idxE->isConst) { gen(ix->base.get()); addConst(idxE->cv); return; }
     if (simple16(ix->base.get())) { gen(idxE); loadDE(ix->base.get()); I("ADD", "HL", "DE"); return; }
     gen(ix->base.get());
-    I("PUSH", "HL");
-    gen(idxE);
-    I("POP", "DE");
+    bool inDE = evalKeepHL(idxE);                   // HL = index
+    if (!inDE) I("POP", "DE");
     I("ADD", "HL", "DE");
   }
 
@@ -472,6 +473,51 @@ private:
     lib((std::string(f24 ? "F24_" : "F16_") + fn).c_str());
   }
 
+  // ---- per function optimisation level (`#pragma optimize`), the command line level where none is set
+  int levelOf(const FuncInfo* f) const { return f && f->decl && f->decl->optLevel >= 0 ? f->decl->optLevel : opt.optLevel; }
+  int stmtLvl = -1;                  // `#pragma optimize` of the statement being generated, -1 = the function's
+  int maxStmtLvl = -1;
+  int fnLvl() const { return levelOf(fn); }
+  int lvl() const { return stmtLvl >= 0 ? stmtLvl : levelOf(fn); }
+  struct LvlScope {
+    Codegen& g; int saved;
+    LvlScope(Codegen& gg, int l) : g(gg), saved(gg.stmtLvl) { if (l >= 0) { g.stmtLvl = l; g.maxStmtLvl = std::max(g.maxStmtLvl, l); } }
+    ~LvlScope() { g.stmtLvl = saved; }
+  };
+  // call of a runtime routine; the small level (-O1) links the compact loop version (@ZZC_ names), same register contract
+  void rtCall(const char* name) {
+    std::string n = lvl() == 1 ? "@ZZC_" + std::string(name + 4) : std::string(name);
+    rt.insert(n);
+    I("CALL", n);
+  }
+
+  // ---- -O1: park the first operand in a register the second one leaves alone instead of on the stack.
+  // Call it with the first operand already evaluated; it evaluates `r` and returns true when the first
+  // operand now waits in B (8 bit) / DE (16 bit) and false when it was pushed (pop it yourself).
+  bool insertAt(size_t at, const char* op, const char* a = "", const char* b = "") {
+    Ins i; i.op = op; i.a = a; i.b = b;
+    code.insert(code.begin() + at, i);
+    return true;
+  }
+  bool evalKeepA(Expression* r) {                // A = first operand
+    size_t mark = code.size();
+    gen(r);
+    if (lvl() >= 1 && !interruptRegs(mark).count("BC")) return insertAt(mark, "LD", "B", "A");
+    insertAt(mark, "PUSH", "AF");
+    return false;
+  }
+  bool evalKeepHL(Expression* r) {               // HL = first operand
+    size_t mark = code.size();
+    gen(r);
+    if (lvl() >= 1 && !interruptRegs(mark).count("DE")) return insertAt(mark, "EX", "DE", "HL");
+    insertAt(mark, "PUSH", "HL");
+    return false;
+  }
+  // after evalKeepA: r is in A. Result: E = r, A = first operand
+  void restoreA(bool inB) { I("LD", "E", "A"); if (inB) I("LD", "A", "B"); else I("POP", "AF"); }
+  // after evalKeepHL: r is in HL. Result: DE = r, HL = first operand
+  void restoreHL(bool inDE) { I("EX", "DE", "HL"); if (!inDE) I("POP", "HL"); }
+
   void op8(TokenT op, const std::string& x) {
     switch (op) {
       case OP_PLUS: I("ADD", "A", x); break;
@@ -516,9 +562,10 @@ private:
       } else if (simple8(r)) { gen(l); op8(op, operand8(r)); }
       else if (commut && simple8(l)) { gen(r); op8(op, operand8(l)); }
       else {
-        gen(l); I("PUSH", "AF");
-        gen(r); I("LD", "E", "A"); I("POP", "AF");
-        op8(op, "E");
+        gen(l);
+        bool inB = evalKeepA(r);
+        if (inB && commut) op8(op, "B");           // A = r, B = l
+        else { restoreA(inB); op8(op, "E"); }
       }
       return;
     }
@@ -536,7 +583,13 @@ private:
     }
     if (simple16(r)) { gen(l); loadDE(r); }
     else if (commut && simple16(l)) { gen(r); loadDE(l); }
-    else { gen(l); I("PUSH", "HL"); gen(r); I("EX", "DE", "HL"); I("POP", "HL"); }
+    else {
+      gen(l);
+      bool inDE = evalKeepHL(r);
+      if (!(inDE && commut)) restoreHL(inDE);       // commutative and l waits in DE: HL = r, no swap needed
+      op16(op);
+      return;
+    }
     op16(op);
   }
 
@@ -557,10 +610,10 @@ private:
   void second(Expression* r, int w) {
     if (w == 1) {
       if (simple8(r)) { I("LD", "E", operand8(r)); return; }
-      I("PUSH", "AF"); gen(r); I("LD", "E", "A"); I("POP", "AF");
+      restoreA(evalKeepA(r));
     } else {
       if (simple16(r)) { loadDE(r); return; }
-      I("PUSH", "HL"); gen(r); I("EX", "DE", "HL"); I("POP", "HL");
+      restoreHL(evalKeepHL(r));
     }
   }
 
@@ -653,8 +706,8 @@ private:
       if (k == 1) return;
       if (mulByConst(w, (uint32_t)k)) return;
       // generic
-      if (w == 1) { I("LD", "E", n8(k)); rt.insert("@ZZ_MUL8"); I("CALL", "@ZZ_MUL8"); }
-      else { I("LD", "DE", n16(k)); rt.insert("@ZZ_MUL16"); I("CALL", "@ZZ_MUL16"); }
+      if (w == 1) { I("LD", "E", n8(k)); rtCall("@ZZ_MUL8"); }
+      else { I("LD", "DE", n16(k)); rtCall("@ZZ_MUL16"); }
       return;
     }
 
@@ -673,8 +726,7 @@ private:
         } else {
           gen(zl);
           second(zr, 1);
-          rt.insert("@ZZ_MUL8W");
-          I("CALL", "@ZZ_MUL8W");
+          rtCall("@ZZ_MUL8W");
         }
         return;
       }
@@ -682,8 +734,8 @@ private:
 
     gen(l);
     second(r, w);
-    if (w == 1) { rt.insert("@ZZ_MUL8"); I("CALL", "@ZZ_MUL8"); }
-    else { rt.insert("@ZZ_MUL16"); I("CALL", "@ZZ_MUL16"); }
+    if (w == 1) { rtCall("@ZZ_MUL8"); }
+    else { rtCall("@ZZ_MUL16"); }
   }
 
   bool usesLib = false;
@@ -752,11 +804,11 @@ private:
           while ((k << (smax + 1)) <= 255) smax++;
           if (smax + 1 <= (isDiv ? 5 : 7)) { genConstDivMod8(k, smax, isDiv); return; }
           I("LD", "D", "A"); I("LD", "E", n8(k));
-          rt.insert("@ZZ_DIV8"); I("CALL", "@ZZ_DIV8");
+          rtCall("@ZZ_DIV8");
           if (isDiv) I("LD", "A", "D");
         } else {
           I("LD", "E", n8(k));
-          rt.insert("@ZZ_DIV16x8"); I("CALL", "@ZZ_DIV16x8");
+          rtCall("@ZZ_DIV16x8");
           if (!isDiv) { I("LD", "L", "A"); I("LD", "H", "0"); }
         }
         return;
@@ -768,7 +820,7 @@ private:
       gen(l);
       second(r, 1);
       I("LD", "D", "A");
-      rt.insert("@ZZ_DIV8"); I("CALL", "@ZZ_DIV8");
+      rtCall("@ZZ_DIV8");
       if (isDiv) I("LD", "A", "D");
       return;
     }
@@ -779,7 +831,7 @@ private:
         if (simple8(zr)) { loadA(zr); }
         else { I("PUSH", "HL"); gen(zr); I("LD", "E", "A"); I("POP", "HL"); I("LD", "A", "E"); }
         if (opt.handMath) { usesLib = true; I("CALL", "@DIV16x8", "", "Use the hand written 16x8 division"); }
-        else { I("LD", "E", "A"); rt.insert("@ZZ_DIV16x8"); I("CALL", "@ZZ_DIV16x8"); }
+        else { I("LD", "E", "A"); rtCall("@ZZ_DIV16x8"); }
         if (!isDiv) { I("LD", "L", "A"); I("LD", "H", "0"); }
         return;
       }
@@ -797,8 +849,8 @@ private:
       I("EX", "DE", "HL");
       I("POP", "HL");
     }
-    if (sgn) { rt.insert("@ZZ_DIVS16"); I("CALL", "@ZZ_DIVS16"); }
-    else { rt.insert("@ZZ_DIVU16"); I("CALL", "@ZZ_DIVU16"); }
+    if (sgn) { rtCall("@ZZ_DIVS16"); }
+    else { rtCall("@ZZ_DIVU16"); }
     if (!isDiv) I("EX", "DE", "HL");
     if (w == 1) I("LD", "A", "L");
   }
@@ -922,7 +974,7 @@ private:
 
   void second16(Expression* r) {
     if (simple16(r)) { loadDE(r); return; }
-    I("PUSH", "HL"); gen(r); I("EX", "DE", "HL"); I("POP", "HL");
+    restoreHL(evalKeepHL(r));
   }
 
   // jump to `target` when the truth of `e` equals `jumpIfTrue`, fall through otherwise
@@ -1226,6 +1278,22 @@ private:
     I("CALL", "@ZZ_ICALL");
   }
 
+  // registers the callee reads (the argument registers), for the liveness of -O1: only when they are all known
+  void noteUses(FuncInfo* f, const std::vector<std::string>& regs) {
+    const auto& bd = f->decl->bind;
+    if (bd.bound && regs.empty()) return;                           // a routine that takes nothing may still read what it likes
+    uint32_t m = 0;
+    for (size_t i = 0; i < regs.size(); i++) {
+      if (W(f->type->params[i]) == 3) { m |= i == 0 ? (Opt::rA | Opt::rH | Opt::rL) : (Opt::rC | Opt::rD | Opt::rE); continue; }
+      for (char ch : regs[i]) {
+        int ri = Opt::regIndex(std::string(1, ch));
+        if (ri < 0) return;
+        m |= Opt::bitOf(ri);
+      }
+    }
+    code.back().uses = m; code.back().usesKnown = true;
+  }
+
   void genCall(Expr::Invoke* c) {
     if (!c->fn) { genIndirectCall(c); return; }
     FuncInfo* f = c->fn;
@@ -1276,10 +1344,11 @@ private:
       if (std::find(complexArgs.begin(), complexArgs.end(), i) == complexArgs.end()) loadReg(c->args[i].get(), regs[i]);
 
     if (label == "$ldir") I("LDIR");
-    else if (label.compare(0, 4, "RST ") == 0) I("RST", label.substr(4));
+    else if (label.compare(0, 4, "RST ") == 0) { I("RST", label.substr(4)); noteUses(f, regs); }
     else {
       if (label == "@ZZ_MEMSET") rt.insert(label);
       I("CALL", label);
+      noteUses(f, regs);
     }
 
     if (bd.bound && !bd.out.empty() && !f->ret->isVoid()) {
@@ -1293,6 +1362,7 @@ private:
   // ======================================================================== statements
   void genStmt(Statement* s) {
     if (!s) return;
+    LvlScope levelScope(*this, s->optLevel);
     if (auto* b = as<Stmt::Block>(s)) { for (auto& x : b->body) genStmt(x.get()); return; }
     if (auto* e = as<Stmt::ExprStmt>(s)) { gen(e->e.get(), true); return; }
     if (auto* v = as<Decl::Var>(s)) { for (auto& x : v->initCode) genStmt(x.get()); return; }
@@ -1415,8 +1485,26 @@ private:
     return s + ") -> " + Types::str(d->ret);
   }
 
+  // -O2: `CALL x` straight before `RET` becomes `JP x` (the callee returns to our caller, saves a stack slot and 17 T-states)
+  void tailCalls() {
+    for (size_t i = 0; i + 1 < code.size(); i++) {
+      Ins& c = code[i];
+      if ((c.lvl >= 0 ? c.lvl : fnLvl()) < 3) continue;
+      if (c.kind != Ins::NORMAL || c.op != "CALL" || !c.b.empty() || code[i + 1].kind != Ins::NORMAL || code[i + 1].op != "RET" || !code[i + 1].a.empty()) continue;
+      c.op = "JP";
+    }
+  }
+
   void flushCode() {
     peephole(code);
+    const int runLevel = std::max(fnLvl(), maxStmtLvl);              // the clean-up works on the whole function: the highest level in it
+    if (runLevel >= 1) {
+      // what a caller expects back: A / HL; interrupt, naked and hand named functions are entered and left by your own asm
+      bool own = fn && (fn->isNaked || fn->isInterrupt || (fn->decl && fn->decl->bind.bound));
+      Opt::run(code, runLevel, fnLvl(), own ? Opt::REG8 : (Opt::rA | Opt::rH | Opt::rL), fn && fn->frame > 0 && !fn->isNaked && !fn->isInterrupt);
+      peephole(code);
+    }
+    if (runLevel >= 3) tailCalls();
     relax(code);
     for (auto& c : code) out += insText(c) + "\n";
     code.clear();
@@ -1468,6 +1556,7 @@ private:
 
   void emitFunc(Decl::Func* d) {
     fn = d->info;
+    stmtLvl = -1; maxStmtLvl = -1;
     fnBase = fn->label[0] == '@' ? fn->label.substr(1) : fn->label;
     lblSeq = 0;
     retLabel = "@" + fnBase + "__ret";
@@ -1707,6 +1796,11 @@ private:
   }
 };
 
+// one entry of asmIncludes: an INCLUDE of a .z80 file, or (\x01 prefix) a verbatim line such as `DEFINE NAME`
+static inline std::string asmLine(const std::string& a) {
+  return !a.empty() && a[0] == '\x01' ? a.substr(1) + "\n" : "INCLUDE \"" + a + "\"\n";
+}
+
 inline std::string Codegen::generate(std::vector<stmt_t>& prog, const std::vector<std::string>& asmIncludes) {
   out.clear();
   needInit = false;
@@ -1721,6 +1815,25 @@ inline std::string Codegen::generate(std::vector<stmt_t>& prog, const std::vecto
     }
   }
 
+  // -O1: only functions reachable from an entry point are emitted.  -O0: every non-static function is an entry point,
+  // a static one is emitted when something that is emitted can reach it (a header full of statics costs nothing)
+  std::set<FuncInfo*> live;
+  {
+    std::vector<FuncInfo*> work;
+    auto root = [&](FuncInfo* f) { if (live.insert(f).second) work.push_back(f); };
+    for (auto* f : sema.funcs) {
+      if (!f->defined) continue;
+      bool entry = f->name == "main" || f->name == "setup" || f->isUsedMark || f->isInterrupt || f->rootRef ||
+                   (f->decl && f->decl->bind.bound);    // named entry points are called from asm
+      if (levelOf(f) == 0 && !f->isStatic) entry = true;
+      if (entry) root(f);
+    }
+    while (!work.empty()) {
+      FuncInfo* f = work.back(); work.pop_back();
+      for (auto* g : f->callees) root(g);
+    }
+  }
+
   std::string body;                                  // everything after the header
   std::string saved;
   saved.swap(out);
@@ -1729,7 +1842,7 @@ inline std::string Codegen::generate(std::vector<stmt_t>& prog, const std::vecto
   for (auto& st : prog) {
     if (auto* f = as<Decl::Func>(st.get())) {
       if (!f->body || !f->info) continue;
-      if (f->info->isStatic && !f->info->used) continue;
+      if (!live.count(f->info)) continue;
       emitFunc(f);
     } else if (auto* a = as<Stmt::Asm>(st.get())) {
       code.clear();
@@ -1742,17 +1855,37 @@ inline std::string Codegen::generate(std::vector<stmt_t>& prog, const std::vecto
   if (!hasSetup && !opt.bare) out += needInit ? "SETUP:\n  CALL @ZZ_INIT\n  RET\n\n" : "SETUP:\n  RET\n\n";   // INIT.z80 does CALL SETUP / queues MAIN
   if (!hasMain && !opt.bare) out += "MAIN:\n  RET\n\n";
 
+  // runtime routines (with their dependencies). A function at the small level calls the compact routine, but when the
+  // fast one of the same name is linked anyway (some other function needs it) calling that costs no bytes and is faster
+  {
+    std::set<std::string> fastSet;
+    std::vector<std::string> w;
+    for (auto& n : rt) if (n.compare(0, 5, "@ZZC_") != 0) w.push_back(n);
+    while (!w.empty()) {
+      std::string n = w.back(); w.pop_back();
+      if (!fastSet.insert(n).second) continue;
+      if (auto* r = Runtime::find(n)) for (auto& d : r->needs) w.push_back(d);
+    }
+    for (auto it = rt.begin(); it != rt.end();) {
+      std::string u = "@ZZ_" + it->substr(std::min<size_t>(5, it->size()));
+      if (it->compare(0, 5, "@ZZC_") == 0 && fastSet.count(u)) {
+        const std::string from = "CALL " + *it + "\n", to = "CALL " + u + "\n";
+        for (size_t p = 0; (p = out.find(from, p)) != std::string::npos; p += to.size()) out.replace(p, from.size(), to);
+        it = rt.erase(it);
+      } else ++it;
+    }
+  }
   // runtime routines (with their dependencies)
   std::set<std::string> done;
   std::vector<std::string> todo(rt.begin(), rt.end());
   while (!todo.empty()) {
     std::string n = todo.back(); todo.pop_back();
     if (!done.insert(n).second) continue;
-    auto it = Runtime::table().find(n);
-    if (it == Runtime::table().end()) continue;
-    for (auto& d : it->second.needs) todo.push_back(d);
+    const Runtime::Routine* r = Runtime::find(n);
+    if (!r) continue;
+    for (auto& d : r->needs) todo.push_back(d);
   }
-  for (auto& n : done) out += Runtime::table().at(n).text + "\n";
+  for (auto& n : done) if (auto* r = Runtime::find(n)) out += r->text + "\n";
 
   // data (computes sizes needed by the init routine first)
   std::string codeText;
@@ -1783,13 +1916,13 @@ inline std::string Codegen::generate(std::vector<stmt_t>& prog, const std::vecto
     out += "  HALT\n\n";
   } else {
     out += "INCLUDE \"" + opt.initPath + "\"\n";
-    for (auto& a : asmIncludes) out += "INCLUDE \"" + a + "\"\n";
+    for (auto& a : asmIncludes) out += asmLine(a);
     out += "\n";
   }
   out += ";; Variables\n" + equText + "\n";
   auto baseName = [](const std::string& p) { size_t k = p.find_last_of("/\\"); return k == std::string::npos ? p : p.substr(k + 1); };
   out += codeText;
-  if (opt.bare) for (auto& a : asmIncludes) out += "INCLUDE \"" + a + "\"\n";
+  if (opt.bare) for (auto& a : asmIncludes) out += asmLine(a);
   {
     bool usesMath = false;
     for (const char* r : {"CALL @MUL16x8", "CALL @DIV8", "CALL @DIV16x8"}) if (codeText.find(r) != std::string::npos) usesMath = true;

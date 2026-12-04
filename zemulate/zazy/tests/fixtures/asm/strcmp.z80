@@ -1,0 +1,30 @@
+;; @STRCMP in the user's style: goes into src/lib/String.z80 (next to @STR_PRINT)
+;;
+;; Example:
+;;  LD HL, .STR_A ; Load ptr to the first string
+;;  LD DE, .STR_B ; Load ptr to the second string
+;;  CALL @STRCMP  ; Compare them
+;;
+;; proc STRCMP(reg HL, reg DE) -> reg A;
+;;   reg A  -- result: 0 = equal, 1 = first string is greater, 0xFF (-1) = first string is smaller
+;;   reg BC -- destroyed (reg B)
+;;   reg DE -- destroyed (points to the char where the compare stopped)
+;;   reg HL -- destroyed (points to the char where the compare stopped)
+;;   reg F  -- Z set when equal
+@STRCMP:
+  LD A, (DE)  ; Get curr char of the second string
+  LD B, A     ; Keep it in reg B
+  LD A, (HL)  ; Get curr char of the first string
+  CP B        ; Compare first - second, carry = first is smaller (unsigned)
+  JR NZ, @STRCMP_diff-$ ; Chars differ: the result is known
+  OR A        ; Equal chars, is it the terminator? (sets flag Z)
+  RET Z       ; Both strings ended together: equal, reg A = 0
+  INC HL      ; Go to the next char of the first string
+  INC DE      ; Go to the next char of the second string
+  JR @STRCMP-$ ; Compare the next pair
+
+@STRCMP_diff:
+  LD A, 1     ; Assume first > second (LD does not touch the flags)
+  RET NC      ; No carry: first > second, return 1
+  LD A, 0xFF  ; Carry: first < second, return -1
+  RET

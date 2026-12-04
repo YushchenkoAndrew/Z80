@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """zazy test runner.
 
-  python3 tests/run.py [-v] [-k substring] [--asm PATH_TO_ASSEMBLER]
+  python3 tests/run.py [-v] [-k substring] [--hand-math] [-O1 | -O2 | -O3] [--asm PATH_TO_ASSEMBLER]
 
 Every tests/cases/*.zz is compiled with --bare, assembled, executed on tools/z80run and the
 captured output is compared with the `//> text` lines inside the source.
@@ -39,6 +39,8 @@ def main():
     args = sys.argv[1:]
     verbose = "-v" in args
     extra = ("--hand-math",) if "--hand-math" in args else ()      # same tests with the routines of Math.z80
+    for lv in ("-O1", "-O2", "-O3"):                                      # same tests with the optimiser on
+        if lv in args: extra += (lv,)
     key = args[args.index("-k") + 1] if "-k" in args else ""
     asm = args[args.index("--asm") + 1] if "--asm" in args else os.environ.get("ZAZY_ASM", "/home/claude/work/harness/zasm")
     if not (os.path.exists(ZAZY) and os.path.exists(RUN)):

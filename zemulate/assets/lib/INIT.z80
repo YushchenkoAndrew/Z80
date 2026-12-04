@@ -11,10 +11,10 @@
 ;;
 ;;   start-up (RST_INIT)
 ;;     PPI mode 0, all outputs = 0  -->  clear PTR_* (stdin, inodes, input)  -->  _SCAN_CODE_INIT (keys + stdin)
-;;       -->  clear irq byte, irq lock and the 3 queues  -->  _TIMER_INIT  -->  _RTC_INIT  -->  @INTR_MASK_SET (ALLOWED_INTERUPTS)
+;;       -->  clear irq byte, irq lock and the 3 queues  -->  _TIMER_INIT  -->  _RTC_INIT  -->  @INTR_MASK_SET (ALLOWED_INTERRUPTS)
 ;;       -->  IM 1  -->  short start-up beep (note E: @SOUND_OUT, _SOUND_OFF via @TIMER_PUSH)  -->  _EVENT_PUSH(MAIN, EVENT_PRIO_IDLE)
 ;;       -->  CALL SETUP  -->  JP @EVENT_LOOP (never returns)
-;;   the program provides:  SETUP, MAIN, ALLOWED_INTERUPTS (EQU), _RTC_INIT, @RTC_ALARM_EXEC (RTC.z80 or empty stubs)
+;;   the program provides:  SETUP, MAIN, ALLOWED_INTERRUPTS (EQU), _RTC_INIT, @RTC_ALARM_EXEC (RTC.z80 or empty stubs)
 ;;
 ;;   interrupt (RST38)
 ;;     IRQ --> RST38: lock, save AF BC HL
@@ -164,7 +164,7 @@ RST_INIT:
   CALL _RTC_INIT   ; Initialize Real Time Clock
 
   LD H, A     ; Reset reg H
-  LD L, ALLOWED_INTERUPTS; Hardcoded allowed interrupts
+  LD L, ALLOWED_INTERRUPTS; Hardcoded allowed interrupts
   CALL @INTR_MASK_SET; Send allowed intrrupts to interrupt vector
 
   IM 1        ; Use interrupt Mode 1
@@ -190,7 +190,7 @@ RST_INIT:
 ;;
 ;; Example:
 ;;  LD H, A     ; Reset reg H
-;;  LD L, ALLOWED_INTERUPTS; Hardcoded allowed interrupts
+;;  LD L, ALLOWED_INTERRUPTS; Hardcoded allowed interrupts
 ;;  CALL @INTR_MASK_SET; Turn off interrupt programly
 ;;
 ;; proc INTR_MASK_SET() -> void;
@@ -264,7 +264,9 @@ IM_VEC_SIZE          EQU  8
 
 INCLUDE "ASCII.z80"
 INCLUDE "DEFS.z80"
+INCLUDE "HEX.z80"
 INCLUDE "LCD.z80"
+INCLUDE "RTC.z80"
 INCLUDE "TIMER.z80"
 INCLUDE "KEYBOARD.z80"
 INCLUDE "EVENT_LOOP.z80"

@@ -71,6 +71,7 @@ public:
   TokenT op;               // ASSIGN, ASSIGN_PLUS ...
   expr_t target, value;
   Type* opTy = nullptr;
+  bool isInit = false;     // the initialiser of a declaration (may write a const object)
 };
 
 class Ternary : public Expression {
@@ -207,6 +208,7 @@ public:
   bool isExtern = false;
   bool isNaked = false;
   bool isInterrupt = false;   // saves and restores every register the body can touch
+  bool isUsedMark = false;        // `used`: never removed as unused (-O1 and up)
   Binding bind;
   FuncInfo* info = nullptr;
 };

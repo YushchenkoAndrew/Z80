@@ -27,7 +27,7 @@
 ;;     algebraic:         SQRT HYPOT FMOD (exact) MIN MAX LDEXP (f24 only: x * 2^n, n in DE)
 ;;     trigonometric:     SIN COS TAN ATAN ATAN2          (|x| < ~400 for sin/cos/tan)
 ;;     exponential:       EXP EXP2 LN LOG2 LOG10 POW
-;;   integers (MATH_xxx): ABS16 MINU16 MAXU16 MINS16 MAXS16 MUL32 DIVMOD16 SDIVMOD16 DIVMOD10 SQRT16 GCD
+;;   integers (MATH_xxx): ABS16 MINU16 MAXU16 MINS16 MAXS16 MINU8 MAXU8 MINS8 MAXS8 MUL32 DIVMOD16 SDIVMOD16 DIVMOD10 SQRT16 GCD
 ;;   Accuracy of the transcendental f24 functions is about 1e-5 relative (sin/cos 6e-6 absolute);
 ;;   they use polynomial / table-free series evaluated with F24_MAC (a Horner step with the
 ;;   coefficient stored inline after the CALL), argument reduction by pi/2 and ln 2 in two parts
@@ -159,6 +159,10 @@ DEFINE MATH_MINU16
 DEFINE MATH_MAXU16
 DEFINE MATH_MINS16
 DEFINE MATH_MAXS16
+DEFINE MATH_MINU8
+DEFINE MATH_MAXU8
+DEFINE MATH_MINS8
+DEFINE MATH_MAXS8
 DEFINE MATH_MUL32
 DEFINE MATH_DIVMOD16
 DEFINE MATH_SDIVMOD16
@@ -2480,6 +2484,52 @@ IFDEF MATH_MAXS16
 @MATH_MAXS16_L:
   EX DE, HL
   RET
+ENDIF
+
+IFDEF MATH_MINU8
+;; proc MATH_MINU8(A = a, E = b) -> A     the smaller of two unsigned 8 bit numbers (E, BC, HL unchanged)
+@MATH_MINU8:
+  CP E       ; Compare A with E (A - E): the carry flag is set when A < E
+  RET C      ; A is the smaller one, it is already the result
+  LD A, E    ; Otherwise (A >= E) the result is E
+  RET        ; Return to the caller
+ENDIF
+
+IFDEF MATH_MAXU8
+;; proc MATH_MAXU8(A = a, E = b) -> A     the bigger of two unsigned 8 bit numbers (E, BC, HL unchanged)
+@MATH_MAXU8:
+  CP E       ; Compare A with E (A - E): the carry flag is set when A < E
+  RET NC     ; A >= E: A is the bigger one, it is already the result
+  LD A, E    ; Otherwise (A < E) the result is E
+  RET        ; Return to the caller
+ENDIF
+
+IFDEF MATH_MINS8
+;; proc MATH_MINS8(A = a, E = b) -> A     the smaller of two signed 8 bit numbers (destroys D)
+@MATH_MINS8:
+  LD D, A    ; Keep a in D, the subtraction below destroys A
+  SUB E      ; A = a - b, the flags tell how a and b compare
+  JP PO, @MATH_MINS8_F ; No signed overflow: the sign flag is the sign of a - b, use it as it is
+  XOR 0x80   ; Overflow: the sign flag is the wrong way round, flip bit 7 so that it is right again
+@MATH_MINS8_F:
+  LD A, D    ; Reg A = a again (LD does not change the flags)
+  RET M      ; Sign flag set: a < b, a is the result
+  LD A, E    ; Otherwise (a >= b) the result is b
+  RET        ; Return to the caller
+ENDIF
+
+IFDEF MATH_MAXS8
+;; proc MATH_MAXS8(A = a, E = b) -> A     the bigger of two signed 8 bit numbers (destroys D)
+@MATH_MAXS8:
+  LD D, A    ; Keep a in D, the subtraction below destroys A
+  SUB E      ; A = a - b, the flags tell how a and b compare
+  JP PO, @MATH_MAXS8_F ; No signed overflow: the sign flag is the sign of a - b, use it as it is
+  XOR 0x80   ; Overflow: the sign flag is the wrong way round, flip bit 7 so that it is right again
+@MATH_MAXS8_F:
+  LD A, D    ; Reg A = a again (LD does not change the flags)
+  RET P      ; Sign flag clear: a >= b, a is the result
+  LD A, E    ; Otherwise (a < b) the result is b
+  RET        ; Return to the caller
 ENDIF
 
 IFDEF MATH_MUL32

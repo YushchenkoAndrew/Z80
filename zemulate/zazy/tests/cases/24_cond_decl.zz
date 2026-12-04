@@ -1,0 +1,24 @@
+#include "inc/print.zh"
+//> 15
+//> 65535
+//> 107
+//> 1256
+//> 9
+// `if (type name = expr)`: the variable is visible in the if and its else, and a const scalar local may
+// take a run time initializer
+uint16_t dir_find(uint16_t d) { if (d == 0) return 0; return d * 3; }
+uint16_t lookup(uint16_t dir) {
+  if (const uint16_t exists = dir_find(dir)) return exists;
+  return 0xFFFF;
+}
+uint16_t both(uint16_t d) {
+  if (uint8_t k = (uint8_t)d) return k + 100; else return d + 1000;
+}
+void main() {
+  pu(lookup(5));
+  pu(lookup(0));
+  pu(both(7));
+  pu(both(256));
+  const uint8_t c = dir_find(3);
+  pu(c);
+}

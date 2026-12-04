@@ -13,7 +13,7 @@ shutil.copytree(os.path.join(ROOT, "tests", "fixtures"), work, dirs_exist_ok=Tru
 
 def build_run(src, dumps=()):
     open(work + "/d.zz", "w").write(src)
-    r = subprocess.run([ROOT + "/zazy", "--bare", "-o", work + "/d.z80", work + "/d.zz"], capture_output=True, text=True)
+    r = subprocess.run([ROOT + "/zazy", "--bare"] + os.environ.get("ZAZY_OPT", "").split() + ["-o", work + "/d.z80", work + "/d.zz"], capture_output=True, text=True)
     if r.returncode: print(r.stdout + r.stderr); sys.exit(1)
     text = open(work + "/d.z80").read()
     bss = 0x8000 + int(re.search(r"ZZ_BSS EQU ZZ_DATA\+(\d+)", text).group(1))

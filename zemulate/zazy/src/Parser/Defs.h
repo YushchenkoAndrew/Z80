@@ -131,5 +131,6 @@ public:
 
 public:
   token_t tok = nullptr;
+  int optLevel = -1;          // `#pragma optimize`: the level of this function / statement, -1 = inherited
 };
 };

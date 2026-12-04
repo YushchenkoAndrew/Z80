@@ -1,0 +1,61 @@
+#include "inc/print.zh"
+//> 7
+//> 43
+//> 11
+//> 45
+//> 9
+//> 15
+//> 30
+//> 6
+//> 12
+//> 21
+// frame slots: dead parameter spills, address-taken locals and parameters, slots read around loops and branches
+uint8_t buf[4];
+
+uint8_t first(uint8_t* p, uint8_t n) { return *p; }               // both spills are dead: no frame at all
+
+uint8_t bump(uint8_t v) { uint8_t* p = &v; *p = *p + 1; return v; }   // v is changed through its address
+
+uint16_t sum(uint16_t n) {                                           // slots read on the next trip of the loop
+  uint16_t s = 0, i;
+  for (i = 0; i < n; i++) s += i;
+  return s;
+}
+
+uint8_t overwritten(uint8_t a) { uint8_t x = 5; x = 7; return x; }   // first store is dead, second is not
+
+uint16_t either(uint8_t c, uint16_t a, uint16_t b) {                  // a slot written on one branch only
+  uint16_t r = a;
+  if (c) r = b;
+  return r + 1;
+}
+
+uint8_t after_call(uint8_t a, uint8_t b) {                             // spills used after calls
+  uint8_t t = first(&a, b);
+  return t + b + a;
+}
+
+uint8_t viaarray(uint8_t k) {
+  uint8_t loc[4];
+  uint8_t i;
+  for (i = 0; i < 4; i++) loc[i] = k + i;
+  return loc[3] + loc[0];
+}
+
+uint16_t twice(uint16_t x) { return x + x; }
+
+uint16_t rec(uint16_t n) { if (n == 0) return 0; return n + rec(n - 1); }
+
+void main() {
+  buf[0] = 7;
+  pu(first(buf, 9));                  // 7
+  pu(sum(10) - 2);                    // 45 - 2 = 43
+  pu(bump(10));                       // 11
+  pu(sum(10));                        // 45
+  pu(overwritten(1) + 2);             // 9
+  pu(either(0, 4, 40) + 10);          // 4 + 1 + 10 = 15
+  pu(either(1, 4, 40) - 11);          // 40 + 1 - 11 = 30
+  pu(after_call(2, 3) - 1);           // first(&a, b) = 2, 2 + 3 + 2 = 7, - 1 = 6
+  pu(viaarray(3) + 3);                // loc[3] + loc[0] = 6 + 3 = 9, + 3 = 12
+  pu(rec(6));                         // 21
+}

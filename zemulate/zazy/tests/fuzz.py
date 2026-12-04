@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Differential fuzzer for the arithmetic of zazy.
 
-  python3 tests/fuzz.py [-n programs] [-s seed] [--asm PATH]
+  python3 tests/fuzz.py [-n programs] [-s seed] [-O1 | -O2 | -O3] [--asm PATH]
 
   --w8 switches to 8 bit variables (every intermediate result is cast back to 8 bit).
 
@@ -177,7 +177,7 @@ def main():
         src, want = (program8 if "--w8" in a else program)(seed)
         zz = os.path.join(work, "f.zz")
         open(zz, "w").write(src)
-        r = subprocess.run([ZAZY, "--bare", "-o", os.path.join(work, "f.z80"), zz], capture_output=True, text=True)
+        r = subprocess.run([ZAZY, "--bare", *[x for x in a if x in ("-O1", "-O2", "-O3")], "-o", os.path.join(work, "f.z80"), zz], capture_output=True, text=True)
         if r.returncode:
             print("seed", seed, "COMPILE FAIL\n", r.stdout, r.stderr); bad += 1; continue
         r = subprocess.run([asm, "f.z80", "f.bin", "f.sym"], cwd=work, capture_output=True, text=True)

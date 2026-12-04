@@ -658,6 +658,222 @@ struct Runtime {
     };
     return t;
   }
+
+  // The same routines, written as loops: a fraction of the bytes, several times slower. -O1 is the
+  // "smallest footprint" level, so it links these (the contract of every routine is the same).
+  static const std::map<std::string, Routine>& compact() {
+    static const std::map<std::string, Routine> t = [] {
+      std::map<std::string, Routine> m;
+      m["@ZZC_MUL8"] = { R"(;;
+;; proc ZZ_MUL8(...regs) -> reg A;
+;;   reg A  -- as defined, A * E (low 8 bits)
+;;   reg BC -- unaffected
+;;   reg DE -- destroyed
+;;   reg HL -- unaffected
+;; Compact shift-and-add: the multiplier is consumed from its low bit until it is empty.
+@ZZ_MUL8:
+  LD D, A    ; Multiplicand
+  XOR A      ; Reset product
+  JR @ZZ_MUL8_c-$
+@ZZ_MUL8_a:
+  ADD A, D   ; Add multiplicand to product
+@ZZ_MUL8_s:
+  SLA D      ; Multiplicand << 1
+@ZZ_MUL8_c:
+  SRL E      ; Next bit of the multiplier to carry
+  JR C, @ZZ_MUL8_a-$
+  JR NZ, @ZZ_MUL8_s-$ ; More bits left
+  RET
+)", {} };
+      m["@ZZC_MUL8W"] = { R"(;;
+;; proc ZZ_MUL8W(...regs) -> reg HL;
+;;   reg A  -- unaffected, first factor
+;;   reg BC -- unaffected
+;;   reg DE -- as defined, E is the second factor, D destroyed
+;;   reg HL -- A * E (full 16 bit product)
+;; Compact: the multiplier lives in the high half of HL and is shifted out by ADD HL,HL while the
+;; product grows in the low half.
+@ZZ_MUL8W:
+  PUSH BC
+  LD H, A    ; Multiplier
+  LD L, 0
+  LD D, L    ; DE = multiplicand
+  LD B, 8    ; Bits
+@ZZ_MUL8W_l:
+  ADD HL, HL ; Shift, top bit of the multiplier to carry
+  JR NC, @ZZ_MUL8W_n-$
+  ADD HL, DE ; Add multiplicand to product
+@ZZ_MUL8W_n:
+  DJNZ @ZZ_MUL8W_l-$
+  POP BC
+  RET
+)", {} };
+      m["@ZZC_MUL16"] = { R"(;;
+;; proc ZZ_MUL16(...regs) -> reg HL;
+;;   reg A  -- destroyed
+;;   reg BC -- destroyed
+;;   reg DE -- destroyed
+;;   reg HL -- as defined, HL * DE (low 16 bits)
+;; Compact: 16 steps of product << 1, then add the multiplicand when the next multiplier bit is set.
+@ZZ_MUL16:
+  LD B, H
+  LD C, L    ; BC = multiplicand
+  LD HL, 0   ; Reset product
+  LD A, 16   ; Bits
+@ZZ_MUL16_l:
+  ADD HL, HL ; Product << 1
+  SLA E      ; Next bit of the multiplier to carry
+  RL D
+  JR NC, @ZZ_MUL16_n-$
+  ADD HL, BC ; Add multiplicand to product
+@ZZ_MUL16_n:
+  DEC A
+  JR NZ, @ZZ_MUL16_l-$
+  RET
+)", {} };
+      m["@ZZC_DIV8"] = { R"(;;
+;; proc ZZ_DIV8(...regs) -> reg D & reg A;
+;;   reg A  -- remainder of D / E
+;;   reg BC -- unaffected
+;;   reg DE -- D is the quotient, E unaffected
+;;   reg HL -- unaffected
+;; Compact restoring division, the quotient bits replace the dividend bits in D.
+@ZZ_DIV8:
+  PUSH BC
+  LD B, 8    ; Bits
+  XOR A      ; Reset remainder
+@ZZ_DIV8_l:
+  SLA D      ; Next bit of the dividend to carry
+  RLA        ; and into the remainder
+  CP E       ; Check if remainder < divisor
+  JR C, @ZZ_DIV8_n-$
+  INC D      ; Set bit of the quotient
+  SUB E
+@ZZ_DIV8_n:
+  DJNZ @ZZ_DIV8_l-$
+  POP BC
+  RET
+)", {} };
+      m["@ZZC_DIV16x8"] = { R"(;;
+;; proc ZZ_DIV16x8(...regs) -> reg HL & reg A;
+;;   reg A  -- remainder of HL / E
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected, E = 1..255
+;;   reg HL -- quotient
+;; Compact: when the remainder overflows while shifting it is for sure bigger than the divisor.
+@ZZ_DIV16x8:
+  PUSH BC
+  LD B, 16   ; Bits
+  XOR A      ; Reset remainder
+@ZZ_DIV16x8_l:
+  ADD HL, HL ; Next bit of the dividend to carry
+  RLA        ; and into the remainder
+  JR C, @ZZ_DIV16x8_s-$ ; Remainder overflowed, it is bigger than the divisor
+  CP E       ; Check if remainder < divisor
+  JR C, @ZZ_DIV16x8_n-$
+@ZZ_DIV16x8_s:
+  SUB E
+  INC L      ; Set bit of the quotient
+@ZZ_DIV16x8_n:
+  DJNZ @ZZ_DIV16x8_l-$
+  POP BC
+  RET
+)", {} };
+      m["@ZZC_DIVU16"] = { R"(;;
+;; proc ZZ_DIVU16(...regs) -> reg HL & reg DE;
+;;   reg A  -- destroyed
+;;   reg BC -- unaffected
+;;   reg DE -- as defined, remainder of HL / DE
+;;   reg HL -- as defined, quotient of HL / DE
+;; Compact restoring division: the dividend moves through BC, the remainder grows in HL.
+@ZZ_DIVU16:
+  PUSH BC
+  LD B, H
+  LD C, L    ; BC = dividend, the quotient bits replace it
+  LD HL, 0   ; Reset remainder
+  LD A, 16   ; Bits
+@ZZ_DIVU16_l:
+  SLA C      ; Next bit of the dividend to carry
+  RL B
+  ADC HL, HL ; into the remainder
+  JR C, @ZZ_DIVU16_o-$ ; Remainder overflowed, it is bigger than the divisor
+  SBC HL, DE ; Carry is clear here
+  JR NC, @ZZ_DIVU16_k-$ ; Divisor fits
+  ADD HL, DE ; Restore remainder
+  JR @ZZ_DIVU16_n-$
+@ZZ_DIVU16_o:
+  OR A
+  SBC HL, DE
+@ZZ_DIVU16_k:
+  INC C      ; Set bit of the quotient
+@ZZ_DIVU16_n:
+  DEC A
+  JR NZ, @ZZ_DIVU16_l-$
+  EX DE, HL  ; Remainder to reg DE
+  LD H, B
+  LD L, C    ; Quotient to reg HL
+  POP BC
+  RET
+)", {} };
+      m["@ZZC_DIVS16"] = { R"(;;
+;; proc ZZ_DIVS16(...regs) -> reg HL & reg DE;
+;;   reg A  -- destroyed
+;;   reg BC -- unaffected
+;;   reg DE -- as defined, remainder of HL / DE (sign of the dividend)
+;;   reg HL -- as defined, quotient of HL / DE (truncated to zero)
+@ZZ_DIVS16:
+  LD A, H
+  XOR D
+  PUSH AF    ; Save sign of the quotient
+  LD A, H
+  PUSH AF    ; Save sign of the remainder
+  CALL @ZZ_DIVS16_a ; Dividend = |Dividend|
+  EX DE, HL
+  CALL @ZZ_DIVS16_a ; Divisor = |Divisor|
+  EX DE, HL
+  CALL @ZZ_DIVU16
+  POP AF     ; Restore sign of the remainder
+  ADD A, A
+  JR NC, @ZZ_DIVS16_c-$
+  EX DE, HL
+  CALL @ZZ_DIVS16_n ; Remainder = -Remainder
+  EX DE, HL
+@ZZ_DIVS16_c:
+  POP AF     ; Restore sign of the quotient
+  ADD A, A
+  RET NC
+  JR @ZZ_DIVS16_n-$ ; Quotient = -Quotient
+@ZZ_DIVS16_a:
+  BIT 7, H
+  RET Z
+@ZZ_DIVS16_n:
+  XOR A      ; HL = -HL
+  SUB L
+  LD L, A
+  SBC A, A
+  SUB H
+  LD H, A
+  RET
+)", {"@ZZ_DIVU16"} };
+      for (auto& kv : m) {                     // own label space: the compact and the unrolled version can both be linked
+        std::string& x = kv.second.text;
+        for (size_t p = 0; (p = x.find("@ZZ_", p)) != std::string::npos; p += 5) x.replace(p, 4, "@ZZC_");
+        for (auto& nd : kv.second.needs) nd.replace(0, 4, "@ZZC_");
+      }
+      return m;
+    }();
+    return t;
+  }
+
+  // a routine by its label: "@ZZ_..." unrolled, "@ZZC_..." compact
+  static const Routine* find(const std::string& name) {
+    const auto& u = table();
+    auto it = u.find(name);
+    if (it != u.end()) return &it->second;
+    const auto& c = compact();
+    auto jt = c.find(name);
+    return jt == c.end() ? nullptr : &jt->second;
+  }
 };
 
 };

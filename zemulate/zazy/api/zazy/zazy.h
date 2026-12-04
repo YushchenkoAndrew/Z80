@@ -30,6 +30,7 @@ struct Options {
   bool bare = false;                         // no INIT.z80, own tiny reset code (tests)
   bool comments = true;                      // source lines as comments in the .z80
   bool handMath = false;                     // prefer the routines of Math.z80 over the built in ones
+  int  optLevel = 0;                         // like -O0 / -O1 / -O2 / -O3 (functions marked `used` survive dead function removal)
   uint32_t dataBase = 0x8000;                // where global variables live
   std::string initPath  = "lib/INIT.z80";    // INCLUDE path of INIT.z80 written into the output
   std::string mathPath  = "src/lib/Math.z80";

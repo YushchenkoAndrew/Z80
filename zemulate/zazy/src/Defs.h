@@ -37,7 +37,7 @@ enum TokenT {
   // Keywords
   W_AUTO, W_BREAK, W_CASE, W_CONST, W_CONTINUE, W_DEFAULT, W_DO, W_GOTO,
   W_ELSE, W_ENUM, W_EXTERN, W_FOR, W_IF, W_RETURN, W_SIZEOF,
-  W_STATIC, W_STRUCT, W_SWITCH, W_TYPEDEF, W_VOID, W_WHILE, W_ASM, W_NAKED, W_INTERRUPT,
+  W_STATIC, W_STRUCT, W_SWITCH, W_TYPEDEF, W_VOID, W_WHILE, W_ASM, W_NAKED, W_INTERRUPT, W_USED,
   W_UINT8, W_INT8, W_UINT16, W_INT16, W_FLOAT16, W_FLOAT24,
   W_CHAR, W_SHORT, W_INT,           // aliases: char = uint8_t, short = int = int16_t
 
@@ -51,7 +51,7 @@ inline const std::unordered_map<std::string, TokenT>& Keywords() {
     { "else", W_ELSE }, { "enum", W_ENUM }, { "extern", W_EXTERN }, { "for", W_FOR },
     { "if", W_IF }, { "return", W_RETURN }, { "sizeof", W_SIZEOF }, { "static", W_STATIC },
     { "struct", W_STRUCT }, { "switch", W_SWITCH }, { "typedef", W_TYPEDEF }, { "void", W_VOID },
-    { "while", W_WHILE }, { "asm", W_ASM }, { "naked", W_NAKED }, { "interrupt", W_INTERRUPT },
+    { "while", W_WHILE }, { "asm", W_ASM }, { "naked", W_NAKED }, { "interrupt", W_INTERRUPT }, { "used", W_USED },
     { "uint8_t", W_UINT8 }, { "int8_t", W_INT8 }, { "uint16_t", W_UINT16 }, { "int16_t", W_INT16 }, { "float_16t", W_FLOAT16 }, { "float_24t", W_FLOAT24 },
     { "char", W_CHAR }, { "short", W_SHORT }, { "int", W_INT },
   };

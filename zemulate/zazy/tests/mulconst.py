@@ -26,7 +26,7 @@ for bi in range(0, len(consts), BATCH):
         src.append("  for (uint8_t i = 0; i < %d; i++) { uint16_t x = xs[i]; o16_%d[i] = x * %d; }" % (len(xs16), j, k))
     src.append("}")
     open(work + "/m.zz", "w").write("\n".join(src) + "\n")
-    r = subprocess.run([ROOT + "/zazy", "--bare", "-o", work + "/m.z80", work + "/m.zz"], capture_output=True, text=True)
+    r = subprocess.run([ROOT + "/zazy", "--bare"] + os.environ.get("ZAZY_OPT", "").split() + ["-o", work + "/m.z80", work + "/m.zz"], capture_output=True, text=True)
     if r.returncode: print(r.stdout + r.stderr); sys.exit(1)
     text = open(work + "/m.z80").read()
     dbase = 0x8000

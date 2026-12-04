@@ -7,11 +7,15 @@
 ;;
 ;;   _RTC_INIT                        crystal 32.768 kHz, binary mode, 24 h, time = 00:00:00 Fri 13.12.2024
 ;;   @RTC_SET_TIME(A sec, B min, C hr)  sets reg B SET (stops the update cycle) while it writes, then restores reg B
-;;   @RTC_CURRENT_TIME  --> A:HL       seconds since midnight (24 bit)               needs @MUL16x8 of Math.z80
-;;   @RTC_SET_ALARM(HL = delay in s)   alarm regs = now + delay, hours wrap at 24     needs @DIV16x8 of Math.z80
+;;   @RTC_SET_ALARM(HL = delay in s)   alarm regs = now + delay, hours wrap at 24, enables AIE  (own @RTC_DIV60, no Math.z80 needed)
+;;   @RTC_SET_DATE(A year, B month, C date)   writes year, month, date and the day of week (RTC_DOW_SAT) into the RTC
+;;   @RTC_GET_DATETIME(HL = struct DateTime*)  reads year, month, day, hour, minute, second into 6 bytes at HL, waits for UIP = 0
+;;   @RTC_SET_DATETIME(HL = struct DateTime*)  writes those 6 bytes into the RTC (@RTC_SET_DATE + @RTC_SET_TIME)
+;;   (@RTC_DATE_TO_NUM is only used inside @RTC_SET_DATE, to find the day of the week)
+;;   @RTC_ALARM_PUSH(A = priority, DE = task, HL = delay in s)   one pending alarm: remembers the task, calls @RTC_SET_ALARM; carry set = busy
 ;;
-;;   interrupt:  alarm --> IM_RTC --> RST38 --> @RTC_ALARM_EXEC       (still a stub: RET)
-;;   @RTC_ALARM_PUSH(A, DE, HL) is a stub as well (TODO: queue a task for the alarm like @TIMER_PUSH does)
+;;   interrupt:  alarm --> IM_RTC --> RST38 --> @RTC_ALARM_EXEC   reads reg C (releases the IRQ line), AIE off, _EVENT_PUSH(task)
+;;   RAM: PTR_RTC_PENDING, PTR_RTC_PRIO, PTR_RTC_TASK (2 bytes) at the end of this file (move them to DEFS.z80 if you like)
 ;; ==============================================================================================
  
 
@@ -56,8 +60,12 @@ _RTC_INIT:
   LD A, RTC_REG_B_DM | RTC_REG_B_24 ; Count time in binary mode and use 24h
   LD (RTC_REG_B), A ; Release update RTC update cycle, count time in binary mode and use 24h
 
+  LD A, (RTC_REG_C) ; Read reg C, aka drop flags that were left from the previous run (also releases the IRQ line)
+  XOR A      ; Reset reg A
+  LD (PTR_RTC_PENDING), A ; No alarm task is waiting
+
   POP AF     ; Restore reg AF from stack
-  RET
+  RET        ; Return to the caller
 
 
 ;;
@@ -74,6 +82,7 @@ _RTC_INIT:
 ;;   reg HL -- unaffected
 @RTC_SET_TIME:
   PUSH DE    ; Save reg DE in stack
+  CALL _INTR_LOCK ; Lock interrupt, @RTC_ALARM_EXEC changes reg B too and must not run in the middle of this
 
   ; LD E, A    ; Move seconds value to the reg E 
   ; LD (RTC_REG_B), A ; Load initial settings byte to the RTC's reg B
@@ -104,40 +113,285 @@ _RTC_INIT:
   LD A, D    ; Load into reg A the original RTC's reg B
   LD (RTC_REG_B), A ; Restore it, aka release the update cycle
 
+  CALL _INTR_UNLOCK ; Allow interrupt to happen
   POP DE     ; Restore reg DE from stack
-  RET
+  RET        ; Return to the caller
 
 ;;
 ;; Example:
-;;  CALL @RTC_CURRENT_TIME; Get RTC current time in seconds
+;;  LD A, 24   ; Year 0-99, aka 2024
+;;  LD B, 12   ; Month 1-12
+;;  LD C, 13   ; Date  1-31
+;;  CALL @RTC_DATE_TO_NUM; Reg HL = days since 01.01.2000 = 9113
 ;;
-;; proc @RTC_CURRENT_TIME() -> reg A & reg HL (aka 24 bit);
-;;   reg A  -- as defined
+;; proc @RTC_DATE_TO_NUM() -> reg HL;
+;;   reg A  -- destroyed
 ;;   reg BC -- unaffected
 ;;   reg DE -- unaffected
-;;   reg HL -- as defined
-@RTC_CURRENT_TIME:
+;;   reg HL -- as defined, 0 = 01.01.2000 (the years 2000-2099, every 4th year is a leap year)
+@RTC_DATE_TO_NUM:
+  PUSH BC    ; Save reg BC in stack
   PUSH DE    ; Save reg DE in stack
+  PUSH BC    ; Temp save month & date in stack
+  LD B, A    ; Reg B = amount of full years
+  LD C, 0    ; Reg C = the year that is being added
+  LD HL, 0   ; Reset the day counter
+  OR A       ; Check if there are no full years
+  JR Z, @RTC_DATE_TO_NUM_mon-$ ; If so then skip the year loop
 
-  LD A, (RTC_SECONDS) ; Get current seconds value
-  LD D, 0    ; Reset reg D
-  LD E, A    ; Load into reg E current seconds value
+@RTC_DATE_TO_NUM_year:
+  LD A, C    ; Load the year that is being added
+  AND 3      ; Check if it is a leap year
+  LD DE, 365 ; Load amount of days in a normal year (LD does not change the flags)
+  JR NZ, @RTC_DATE_TO_NUM_add-$ ; Not a leap year
+  INC DE     ; Leap year has 366 days
 
-  LD A, (RTC_MINUTES) ; Get current minutes value
-  LD HL, 60  ; Load amount of seconds in 1 minute
-  CALL @MUL16x8; Multiply current amount of minutes by 60
-  ADD HL, DE ; Get total value of seconds and minutes in seconds
-  EX DE, HL  ; Save value of seconds and minutes in seconds to reg DE
+@RTC_DATE_TO_NUM_add:
+  ADD HL, DE ; Add the days of this year
+  INC C      ; Go to the next year
+  DJNZ @RTC_DATE_TO_NUM_year-$ ; Repeat for all full years
 
-  LD A, (RTC_HOUR) ; Get current hours value
-  LD HL, 3600  ; Load amount of seconds in 1 hour
-  CALL @MUL16x8; Multiply current amount of hours by 60
-  ADD HL, DE ; Get current time in reg HL
-  LD E, 0    ; Reset reg E
-  ADC A, E   ; Add carry bit to reg A
+@RTC_DATE_TO_NUM_mon:
+  POP DE     ; Restore month & date from stack, reg D = month, reg E = date
+  LD A, C    ; Load the target year (reg C = amount of years that were added)
+  AND 3      ; Check if the target year is a leap year
+  LD C, 0    ; Reg C = 0, not a leap year (LD does not change the flags)
+  JR NZ, @RTC_DATE_TO_NUM_mlp-$ ; Not a leap year
+  INC C      ; Reg C = 1, leap year
 
+@RTC_DATE_TO_NUM_mlp:
+  LD B, 1    ; Start from January
+
+@RTC_DATE_TO_NUM_mnx:
+  LD A, B    ; Load the month that is being added
+  CP D       ; Check if all full months are added
+  JR NC, @RTC_DATE_TO_NUM_day-$ ; If so then add the days of the date
+  CALL @RTC_MONTH_DAYS ; Reg A = amount of days in this month
+  ADD A, L   ; Add the days to the low byte
+  LD L, A    ; Save the low byte
+  JR NC, @RTC_DATE_TO_NUM_nxt-$ ; No carry, done
+  INC H      ; Carry bit goes to the high byte
+
+@RTC_DATE_TO_NUM_nxt:
+  INC B      ; Go to the next month
+  JR @RTC_DATE_TO_NUM_mnx-$ ; Check the next month
+
+@RTC_DATE_TO_NUM_day:
+  LD A, E    ; Load the date
+  DEC A      ; The first day of the month is the day 0
+  ADD A, L   ; Add the days to the low byte
+  LD L, A    ; Save the low byte
+  JR NC, @RTC_DATE_TO_NUM_end-$ ; No carry, done
+  INC H      ; Carry bit goes to the high byte
+
+@RTC_DATE_TO_NUM_end:
   POP DE     ; Restore reg DE from stack
-  RET
+  POP BC     ; Restore reg BC from stack
+  RET        ; Return to the caller
+
+;;
+;; Example:
+;;  LD B, 2    ; February
+;;  LD C, 1    ; In a leap year
+;;  CALL @RTC_MONTH_DAYS; Reg A = 29
+;;
+;; proc @RTC_MONTH_DAYS() -> reg A;
+;;   reg A  -- as defined, amount of days in the month (reg B = 1..12, reg C = 1 for a leap year, else 0)
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- unaffected
+@RTC_MONTH_DAYS:
+  LD A, B    ; Load the month
+  CP 2       ; Check if it is February
+  JR NZ, @RTC_MONTH_DAYS_oth-$ ; No, use the formula below
+  LD A, 28   ; February has 28 days
+  ADD A, C   ; Plus the leap day
+  RET        ; Return to the caller
+
+@RTC_MONTH_DAYS_oth:
+  CP 8       ; Carry bit = month < 8
+  CCF        ; Carry bit = month >= 8
+  ADC A, 0   ; Reg A = month + (month >= 8), odd for the months with 31 days
+  AND 1      ; Keep only the lowest bit
+  ADD A, 30  ; 30 or 31 days
+  RET        ; Return to the caller
+
+;;
+;; Example:
+;;  LD A, 24   ; Year 0-99, aka 2024
+;;  LD B, 12   ; Month 1-12
+;;  LD C, 13   ; Date  1-31
+;;  CALL @RTC_SET_DATE; Set RTC date, 13.12.2024 (and the day of the week)
+;;
+;; proc @RTC_SET_DATE() -> void;
+;;   reg A  -- unaffected
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- unaffected
+@RTC_SET_DATE:
+  PUSH AF    ; Save reg AF in stack
+  PUSH BC    ; Save reg BC in stack
+  PUSH DE    ; Save reg DE in stack
+  PUSH HL    ; Save reg HL in stack
+  CALL _INTR_LOCK ; Lock interrupt, @RTC_ALARM_EXEC changes reg B too and must not run in the middle of this
+  LD E, A    ; Keep the year in reg E
+  CALL @RTC_DATE_TO_NUM ; Reg HL = days since 01.01.2000
+  PUSH BC    ; Save month & date in stack
+  LD C, 7    ; Load the amount of days in a week
+  CALL @RTC_DIV8 ; Reg A = days % 7
+  ADD A, RTC_DOW_SAT - 1 ; Shift it, so 01.01.2000 (a Saturday) gets the number RTC_DOW_SAT
+  CP 7       ; Check if the day of the week wrapped
+  JR C, @RTC_SET_DATE_dow-$ ; If not then the value is final
+  SUB 7      ; Wrap the day of the week
+
+@RTC_SET_DATE_dow:
+  INC A      ; Days of the week are numbered from 1
+  LD D, A    ; Keep the day of the week in reg D
+  POP BC     ; Restore month & date from stack
+
+@RTC_SET_DATE_wait:
+  LD A, (RTC_REG_A) ; Read the RTC's reg A
+  AND RTC_REG_A_UIP ; Check if the update cycle is in progress
+  JR NZ, @RTC_SET_DATE_wait-$ ; If so then wait, after that there are 244 us before the next update
+  LD A, (RTC_REG_B) ; Read the RTC's reg B
+  LD H, A    ; Remember the original value of RTC's reg B
+  OR RTC_REG_B_SET ; Temporary stop update cycle in RTC
+  LD (RTC_REG_B), A ; Load modified RTC's reg B
+
+  LD A, E    ; Load the year
+  LD (RTC_YEAR), A ; Intialize year value
+  LD A, B    ; Load the month
+  LD (RTC_MONTH), A ; Intialize month value
+  LD A, C    ; Load the date
+  LD (RTC_DATE_OF_MONTH), A ; Intialize date of the month value
+  LD A, D    ; Load the day of the week
+  LD (RTC_DAY_OF_WEEK), A ; Intialize day of the week value
+
+  LD A, H    ; Load the original value of RTC's reg B
+  LD (RTC_REG_B), A ; Restore it, aka release the update cycle
+  CALL _INTR_UNLOCK ; Allow interrupt to happen
+  POP HL     ; Restore reg HL from stack
+  POP DE     ; Restore reg DE from stack
+  POP BC     ; Restore reg BC from stack
+  POP AF     ; Restore reg AF from stack
+  RET        ; Return to the caller
+
+;;
+;; Example:
+;;  LD HL, NOW ; Six bytes: year 0-99, month 1-12, day 1-31, hour 0-23, minute 0-59, second 0-59
+;;  CALL @RTC_GET_DATETIME; Read the RTC clock into them (struct DateTime of zazy)
+;;
+;; proc @RTC_GET_DATETIME() -> void;
+;;   reg A  -- unaffected
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- unaffected
+@RTC_GET_DATETIME:
+  PUSH AF    ; Save reg AF in stack
+  PUSH HL    ; Save reg HL in stack
+
+@RTC_GET_DATETIME_wait:
+  LD A, (RTC_REG_A) ; Read the RTC's reg A
+  AND RTC_REG_A_UIP ; Check if the update cycle is in progress (the time bytes can not be read then)
+  JR NZ, @RTC_GET_DATETIME_wait-$ ; If so then wait, when UIP drops there are 244 us to read everything
+  LD A, (RTC_YEAR) ; Read year
+  LD (HL), A ; Store it as byte 0 of the structure
+  INC HL     ; Next byte
+  LD A, (RTC_MONTH) ; Read month
+  LD (HL), A ; Store it as byte 1
+  INC HL     ; Next byte
+  LD A, (RTC_DATE_OF_MONTH) ; Read date of the month
+  LD (HL), A ; Store it as byte 2
+  INC HL     ; Next byte
+  LD A, (RTC_HOUR) ; Read hours
+  LD (HL), A ; Store it as byte 3
+  INC HL     ; Next byte
+  LD A, (RTC_MINUTES) ; Read minutes
+  LD (HL), A ; Store it as byte 4
+  INC HL     ; Next byte
+  LD A, (RTC_SECONDS) ; Read seconds
+  LD (HL), A ; Store it as byte 5
+  POP HL     ; Restore reg HL from stack
+  POP AF     ; Restore reg AF from stack
+  RET        ; Return to the caller
+
+;;
+;; Example:
+;;  LD HL, NOW ; Six bytes: year, month, day, hour, minute, second
+;;  CALL @RTC_SET_DATETIME; Set the RTC clock from them
+;;
+;; proc @RTC_SET_DATETIME() -> void;
+;;   reg A  -- unaffected
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- unaffected
+@RTC_SET_DATETIME:
+  PUSH AF    ; Save reg AF in stack
+  PUSH BC    ; Save reg BC in stack
+  PUSH HL    ; Save reg HL in stack
+  LD A, (HL) ; Reg A = year
+  INC HL     ; Next byte
+  LD B, (HL) ; Reg B = month
+  INC HL     ; Next byte
+  LD C, (HL) ; Reg C = date
+  INC HL     ; Next byte
+  CALL @RTC_SET_DATE ; Write year, month, date and the day of the week (keeps reg HL)
+  LD C, (HL) ; Reg C = hours
+  INC HL     ; Next byte
+  LD B, (HL) ; Reg B = minutes
+  INC HL     ; Next byte
+  LD A, (HL) ; Reg A = seconds
+  CALL @RTC_SET_TIME ; Write the time
+  POP HL     ; Restore reg HL from stack
+  POP BC     ; Restore reg BC from stack
+  POP AF     ; Restore reg AF from stack
+  RET        ; Return to the caller
+
+;;
+;; Example:
+;;  LD HL, 3502; Number to divide
+;;  CALL @RTC_DIV60; Divide it by 60
+;;
+;; proc @RTC_DIV60() -> reg A & reg HL;
+;;   reg A  -- as defined, remainder (0-59)
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- as defined, quotient
+@RTC_DIV60:
+  PUSH BC    ; Save reg BC in stack
+  LD C, 60   ; Load the divisor
+  CALL @RTC_DIV8 ; Divide reg HL by 60
+  POP BC     ; Restore reg BC from stack
+  RET        ; Return to the caller
+
+;;
+;; Example:
+;;  LD HL, 40000; Number to divide
+;;  LD C, 7    ; Divisor, 1..127
+;;  CALL @RTC_DIV8; Divide it by 7
+;;
+;; proc @RTC_DIV8() -> reg A & reg HL;
+;;   reg A  -- as defined, remainder
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- as defined, quotient
+@RTC_DIV8:
+  PUSH BC    ; Save reg BC in stack
+  XOR A      ; Reset reg A, aka the remainder
+  LD B, 16   ; Load amount of bits of the dividend
+
+@RTC_DIV8_lp:
+  ADD HL, HL ; Move the next bit of the dividend to the carry bit, the lowest bit of the quotient becomes 0
+  RLA        ; Move it to the remainder (remainder * 2 + bit)
+  CP C       ; Check if the remainder is smaller than the divisor
+  JR C, @RTC_DIV8_nxt-$ ; If so then this bit of the quotient is 0
+  SUB C      ; Remove the divisor from the remainder
+  INC L      ; This bit of the quotient is 1
+
+@RTC_DIV8_nxt:
+  DJNZ @RTC_DIV8_lp-$ ; Repeat for all 16 bits
+  POP BC     ; Restore reg BC from stack
+  RET        ; Return to the caller
 
 ;;
 ;; Example:
@@ -150,113 +404,149 @@ _RTC_INIT:
 ;;   reg DE -- unaffected
 ;;   reg HL -- as defined
 @RTC_SET_ALARM:
+  PUSH AF    ; Save reg AF in stack
   PUSH BC    ; Save reg BC in stack
   PUSH DE    ; Save reg DE in stack
+  PUSH HL    ; Save reg HL in stack
+  CALL _INTR_LOCK ; Lock interrupt, @RTC_ALARM_EXEC must not run in the middle of this
 
-  ; LD (RTC_REG_B), A ; Load initial settings byte to the RTC's reg B
-  ; LD B, A    ; Load the original value of RTC's reg B
-  ; AND RTC_REG_B_SET ; Check if update cycle in RTC has already stoped
-  ; JR NZ, @RTC_SET_ALARM_bgn-$
+  LD A, H    ; Load the high byte of the delay
+  OR L       ; Check if the delay is 0
+  JR NZ, @RTC_SET_ALARM_dly-$ ; If not then use it as it is
+  INC L      ; A delay of 0 would ring only after 24 hours (the alarm is compared on the NEXT second), use 1
 
-  ; LD A, B    ; Load into reg A RTC's reg B
+@RTC_SET_ALARM_dly:
+  CALL @RTC_DIV60 ; Reg HL = delay / 60 (minutes), reg A = delay % 60 (seconds)
+  LD C, A    ; Reg C = delay seconds
+  CALL @RTC_DIV60 ; Reg HL = minutes / 60 (hours, max 18), reg A = minutes % 60
+  LD D, A    ; Reg D = delay minutes
+  LD E, L    ; Reg E = delay hours
 
+@RTC_SET_ALARM_wait:
+  LD A, (RTC_REG_A) ; Read the RTC's reg A
+  AND RTC_REG_A_UIP ; Check if the update cycle is in progress
+  JR NZ, @RTC_SET_ALARM_wait-$ ; If so then wait, after that there are 244 us before the next update
   LD A, (RTC_REG_B) ; Read the RTC's reg B
   LD B, A    ; Remember the original value of RTC's reg B
-  OR RTC_REG_B_SET ; Temporary stop update cycle in RTC
-  LD (RTC_REG_B), A ; Load modified RTC's reg B, aka temporary stop update cycle
+  OR RTC_REG_B_SET ; Temporary stop update cycle in RTC, the time and alarm bytes can be used safely now
+  LD (RTC_REG_B), A ; Load modified RTC's reg B
 
-; @RTC_SET_ALARM_bgn:
-;   EX DE, HL  ; Load in reg DE offset in seconds
-;   CALL @RTC_CURRENT_TIME ; Get current time in reg HL
-;   ADD HL, DE ; Calc next alarm time in seconds
-;   LD E, 0    ; Reset reg E
-;   ADC A, E   ; Add carry bit to the reg A
-;   PUSH AF    ; Save reg A from A:HL (24 bits) in stack
+  LD A, (RTC_SECONDS) ; Alarm seconds = now + delay, read current seconds
+  ADD A, C   ; Add delay seconds (max 59 + 59)
+  LD C, 0    ; Reg C = carry to minutes (LD does not change the flags)
+  CP 60      ; Check if the seconds overflowed
+  JR C, @RTC_SET_ALARM_sec-$ ; If not then the value is final
+  SUB 60     ; Remove one minute from the seconds
+  INC C      ; Carry one minute
 
-;   LD A, 60   ; Load divisior value, aka get amount of seconds
-;   CALL @DIV16x8; Divide reg HL / 60 => reg A - seconds & reg HL - minutes
-;   LD (RTC_ALARM_SECONDS), A ; Set amount of seconds
-
-;   LD A, 60   ; Load divisior value, aka get amount of minutes
-;   CALL @DIV16x8; Divide reg HL / 60 => reg A - minutes & reg HL - hours
-;   LD (RTC_ALARM_MINUTES), A ; Set amount of minutes
-
-;   POP AF     ; Restore reg A value from 24 bits of current time
-;   OR A       ; Check if the reg is empty
-;   LD A, L    ; Load remaning amount of hours in Acc
-;   JR Z, @RTC_SET_ALARM_hour-$; If reg doesn't some value, it means then reg HL was not overflowed with hours
-;   ADD A, 18  ; Adjust hours overflow, max hours from (2^16 - 1) is 18
-
-  LD A, 60   ; Split delay: HL = delay / 60 (minutes), A = delay % 60 (seconds)
-  CALL @DIV16x8
-  LD C, A    ; C = delay seconds
-  LD A, 60   ; HL = delay / 3600 (hours, max 18), A = minutes
-  CALL @DIV16x8
-  LD D, A    ; D = delay minutes
-  LD E, L    ; E = delay hours
-
-  LD A, (RTC_SECONDS) ; alarm seconds = now + delay (carry into minutes)
-  ADD A, C
-  LD C, 0    ; C = carry to minutes
-  CP 60
-  JR C, @RTC_SET_ALARM_sec-$
-  SUB 60
-  INC C
 @RTC_SET_ALARM_sec:
-  LD (RTC_ALARM_SECONDS), A
+  LD (RTC_ALARM_SECONDS), A ; Set amount of alarm seconds
 
-  LD A, (RTC_MINUTES) ; alarm minutes = now + delay + carry (carry into hours)
-  ADD A, D
-  ADD A, C
-  LD C, 0    ; C = carry to hours
-  CP 60
-  JR C, @RTC_SET_ALARM_min-$
-  SUB 60
-  INC C
+  LD A, (RTC_MINUTES) ; Alarm minutes = now + delay + carry, read current minutes
+  ADD A, D   ; Add delay minutes
+  ADD A, C   ; Add carry from seconds (max 59 + 59 + 1)
+  LD C, 0    ; Reg C = carry to hours
+  CP 60      ; Check if the minutes overflowed
+  JR C, @RTC_SET_ALARM_min-$ ; If not then the value is final
+  SUB 60     ; Remove one hour from the minutes
+  INC C      ; Carry one hour
+
 @RTC_SET_ALARM_min:
-  LD (RTC_ALARM_MINUTES), A
+  LD (RTC_ALARM_MINUTES), A ; Set amount of alarm minutes
 
-  LD A, (RTC_HOUR)    ; alarm hours = now + delay + carry, wrap at 24h
-  ADD A, E
-  ADD A, C
-  CP 24
-  JR C, @RTC_SET_ALARM_hour-$
-  SUB 24
+  LD A, (RTC_HOUR) ; Alarm hours = now + delay + carry, read current hours
+  ADD A, E   ; Add delay hours (max 23 + 18)
+  ADD A, C   ; Add carry from minutes (max 23 + 18 + 1)
+  CP 24      ; Check if the hours wrapped over midnight
+  JR C, @RTC_SET_ALARM_hour-$ ; If not then the value is final
+  SUB 24     ; Wrap the hours, the alarm rings on the next day
 
 @RTC_SET_ALARM_hour:
-  ; LD D, A    ; Load amount hours to set next alarm
-  ; LD E, 24   ; Load divisior value, aka get amount of hours
-  ; CALL @DIV8 ; In reg A will return remainder of hours, aka reg D % 24 = reg A
-  ; LD (RTC_ALARM_HOUR), A ; Set amount of hours
+  LD (RTC_ALARM_HOUR), A ; Set amount of alarm hours
 
-  LD (RTC_ALARM_HOUR), A
+  LD A, (RTC_REG_C) ; Read reg C, aka drop an old alarm flag (it would raise the IRQ at once when AIE is set)
+  LD A, B    ; Load the original value of RTC's reg B
+  OR RTC_REG_B_AIE ; Enable the alarm interrupt
+  LD (RTC_REG_B), A ; Restore reg B with AIE set, aka release the update cycle
 
-  LD A, B    ; Restore the original value of RTC's reg B, aka release update cycle
-  LD (RTC_REG_B), A
-
+  CALL _INTR_UNLOCK ; Allow interrupt to happen
+  POP HL     ; Restore reg HL from stack
   POP DE     ; Restore reg DE from stack
   POP BC     ; Restore reg BC from stack
-  RET
+  POP AF     ; Restore reg AF from stack
+  RET        ; Return to the caller
 
 ;;
 ;; Example:
-;;  LD A, 5     ; Hold the sound for 0.5 second
-;;  LD DE, _SOUND_OFF; Function to run after exec
+;;  LD A, EVENT_PRIO_TIMER; Priority of the task
+;;  LD DE, _SOUND_OFF; Task to run when the alarm rings
 ;;  LD HL, 2    ; Set alarm offset to 2 seconds
-;;  CALL @RTC_ALARM_PUSH; Create a interrupt CT1 signal
+;;  CALL @RTC_ALARM_PUSH; Arm the alarm (the RTC has only one alarm, carry is set when it is busy)
 ;;
-;; proc RTC_ALARM_PUSH() -> void;
+;; proc @RTC_ALARM_PUSH() -> carry;
 ;;   reg A  -- as defined
 ;;   reg BC -- unaffected
 ;;   reg DE -- as defined
 ;;   reg HL -- as defined
+;;   reg F  -- carry set = an alarm is already waiting, the new one was NOT armed
 @RTC_ALARM_PUSH:
-  ; TODO: Impl proc @RTC_ALARM_PUSH 
-  RET
+  CALL _INTR_LOCK ; Lock interrupt from happening again
+  PUSH AF    ; Temp save the task priority in stack
+  LD A, (PTR_RTC_PENDING) ; Load the flag that shows if an alarm task is waiting
+  OR A       ; Check if the flag is empty
+  JR Z, @RTC_ALARM_PUSH_set-$ ; If so then the alarm is free
+  POP AF     ; Restore the task priority
+  CALL _INTR_UNLOCK ; Allow interrupt to happen
+  SCF        ; Carry = the alarm was NOT armed
+  RET        ; Return to the caller
 
+@RTC_ALARM_PUSH_set:
+  POP AF     ; Restore the task priority
+  LD (PTR_RTC_PRIO), A ; Remember the task priority
+  LD (PTR_RTC_TASK), DE ; Remember the task addr
+  PUSH AF    ; Temp save the task priority in stack
+  LD A, 1    ; Load the "task is waiting" flag
+  LD (PTR_RTC_PENDING), A ; Mark the alarm as taken
+  POP AF     ; Restore the task priority
+  CALL @RTC_SET_ALARM ; Set alarm time to now + reg HL seconds and enable the alarm interrupt
+  CALL _INTR_UNLOCK ; Allow interrupt to happen
+  OR A       ; Reset the carry bit, aka the alarm was armed
+  RET        ; Return to the caller
+
+;;
+;; Example:
+;;  IM_RTC --> RST38 --> @RTC_ALARM_EXEC; (called from the interrupt dispatcher, interrupts are off)
+;;
+;; proc @RTC_ALARM_EXEC() -> void;
+;;   reg A  -- destroyed
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- unaffected
 @RTC_ALARM_EXEC:
-  ; TODO: Write IRQ exec logic
-  RET
+  PUSH BC    ; Save reg BC in stack
+  PUSH DE    ; Save reg DE in stack
+  PUSH HL    ; Save reg HL in stack
+  LD A, (RTC_REG_C) ; Read reg C: it tells who made the interrupt, and releases the IRQ line (clears all flags)
+  AND RTC_REG_C_AF ; Check the alarm flag
+  JR Z, @RTC_ALARM_EXEC_end-$ ; Not the alarm, nothing to do
+  LD A, (RTC_REG_B) ; Read the RTC's reg B
+  AND ~RTC_REG_B_AIE ; Disable the alarm interrupt, aka the alarm rings only once
+  LD (RTC_REG_B), A ; Load modified RTC's reg B
+  LD A, (PTR_RTC_PENDING) ; Load the flag that shows if an alarm task is waiting
+  OR A       ; Check if the flag is empty
+  JR Z, @RTC_ALARM_EXEC_end-$ ; If so then nobody asked for this alarm
+  XOR A      ; Reset reg A
+  LD (PTR_RTC_PENDING), A ; Free the alarm, so the task may arm it again
+  LD HL, (PTR_RTC_TASK) ; Load the task addr
+  LD A, (PTR_RTC_PRIO) ; Load the task priority
+  CALL _EVENT_PUSH ; Add the task to the event queue
+
+@RTC_ALARM_EXEC_end:
+  POP HL     ; Restore reg HL from stack
+  POP DE     ; Restore reg DE from stack
+  POP BC     ; Restore reg BC from stack
+  RET        ; Return to the caller
+
 
 RTC_SECONDS          EQU RTC_ADDR
 RTC_ALARM_SECONDS    EQU RTC_ADDR + 1
@@ -297,5 +587,12 @@ RTC_REG_C_AF         EQU 0x20
 RTC_REG_C_UF         EQU 0x10
 
 RTC_REG_D_VRT        EQU 0x80
+
+
+RTC_DOW_SAT         EQU 6 ;; day of the week number of Saturday (01.01.2000): 6 when Monday = 1 (like _RTC_INIT), 7 when Sunday = 1 (datasheet)
+
+PTR_RTC_PENDING      EQU PTR_INTR_BYTE + 25 ;; 1 when an alarm task is waiting
+PTR_RTC_PRIO         EQU PTR_INTR_BYTE + 26 ;; event priority of that task
+PTR_RTC_TASK         EQU PTR_INTR_BYTE + 27 ;; 2 bytes, addr of that task
 
 ENDIF

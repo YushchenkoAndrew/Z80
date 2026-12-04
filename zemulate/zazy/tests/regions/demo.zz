@@ -1,0 +1,58 @@
+#include "../cases/inc/print.zh"
+// Demo for `#pragma optimize`: hot loops (a rolling checksum, a CRC, a sieve) and cold code (start up, printing numbers, which
+// divides by 10). Compile it as it is for one level (-O1 ... -O3), or with -D MIXED: compiled with -O1 the file is the small code (compact
+// divide routine for printing) except the hot functions between `push 3` and `pop`, which are -O3 (loop inversion, shift runs, tail calls).
+// tests/regions.py prints footprint and speed of every variant.
+uint8_t table[200];
+uint8_t sieve[200];
+
+// ---- cold: runs once ----------------------------------------------------------------------------------------------
+void fill_table() { uint8_t i; for (i = 0; i < 200; i++) table[i] = i * 7 + 3; }
+
+void report(uint16_t a, uint16_t b, uint16_t c) { pu(a); pu(b); pu(c); }
+
+#ifdef MIXED
+#pragma optimize O3 on
+#endif
+
+// ---- hot: runs for most of the time ------------------------------------------------------------------------------------
+uint16_t checksum() {                              // 16 bit rolling checksum over the table, 61 rounds
+  uint16_t s = 1;
+  uint8_t r, i;
+  for (r = 0; r < 61; r++) for (i = 0; i < 200; i++) s = (s << 1 | s >> 15) ^ table[i];
+  return s;
+}
+
+uint8_t crc8(uint8_t* p, uint8_t n) {              // bit by bit CRC-8
+  uint8_t crc = 0, i, b;
+  for (i = 0; i < n; i++) {
+    crc ^= p[i];
+    for (b = 0; b < 8; b++) crc = crc & 0x80 ? (crc << 1) ^ 0x07 : crc << 1;
+  }
+  return crc;
+}
+
+uint16_t primes() {                                // sieve of Eratosthenes, 10 rounds, number of primes below 200
+  uint16_t count = 0;
+  uint8_t r, i, j;
+  for (r = 0; r < 10; r++) {
+    for (i = 0; i < 200; i++) sieve[i] = 1;
+    for (i = 2; i < 200; i++) {
+      if (!sieve[i]) continue;
+      count++;
+      for (j = i + i; j < 200 && j >= i; j += i) sieve[j] = 0;
+    }
+  }
+  return count;
+}
+
+#ifdef MIXED
+#pragma optimize O3 off
+#endif
+
+void main() {
+  uint8_t i, c = 0;
+  fill_table();
+  for (i = 0; i < 21; i++) c ^= crc8(table, 200);
+  report(checksum(), c, primes());
+}

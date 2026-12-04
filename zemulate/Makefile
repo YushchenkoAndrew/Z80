@@ -12,6 +12,11 @@ ZAZY_DIR=zazy
 ZAZY_SRC=$(ZAZY_DIR)/src/Api.cpp
 ZAZY_INC=-I./$(ZAZY_DIR)/api
 
+# zazy compile settings (paths exactly as you type them on the command line)
+ZZ_MAIN=assets/zazy/main.zz
+ZZ_INIT=../lib/INIT.z80
+ZZ_FLAGS=-O1
+
 DIRS=Bus Editor Window
 TARGET=$(SOURCE)/*.cpp $(foreach dir, $(DIRS), $(addprefix $(SOURCE)/, $(dir))/*.cpp)
 COMPILED_TARGET=lua54/emsc/lua54.o
@@ -63,4 +68,10 @@ zazy:
 	if [ ! -d "./build" ]; then mkdir $(OUTPUT_GCC); fi
 	$(GCC) -std=c++17 -O2 $(ZAZY_DIR)/src/Main.cpp -o $(OUTPUT_GCC)/zazy
 
-.PHONY: all init debug dev run zazy
+# make zz                        # -O2
+# make zz ZZ_FLAGS=-O0           # unoptimised
+# make zz ZZ_MAIN=assets/zazy/other.zz
+zz:
+	zazy $(ZZ_FLAGS) --init $(ZZ_INIT) --lib $(ZAZY_DIR)/lib $(ZZ_MAIN)
+
+.PHONY: all init debug dev run zazy zz

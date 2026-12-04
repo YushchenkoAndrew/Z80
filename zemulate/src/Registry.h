@@ -45,6 +45,7 @@ public:
     windows.insert(MC146818 = std::make_shared<Bus::RTC>   (engine, "MC146818"));
     windows.insert(W27C512  = std::make_shared<Bus::Memory>(engine, "W27C512", W27C512_SIZE, true));
     windows.insert(IMS1423  = std::make_shared<Bus::Memory>(engine, "IMS1423", IMS1423_SIZE));
+    windows.insert(KM28C17  = std::make_shared<Bus::Memory>(engine, "KM28C17", KM28C17_SIZE));
     windows.insert(HY62256A = std::make_shared<Bus::Memory>(engine, "HY62256A",HY62256A_SIZE));
 
     windows.insert(KR580VI53 = std::make_shared<Bus::PIT>(engine, "KR580VI53", clock * 8));
@@ -92,6 +93,7 @@ public:
 
   inline static std::shared_ptr<Bus::Memory>      W27C512;
   inline static std::shared_ptr<Bus::Memory>      IMS1423;
+  inline static std::shared_ptr<Bus::Memory>      KM28C17;
   inline static std::shared_ptr<Bus::Memory>      HY62256A;
 
 

@@ -1,0 +1,4 @@
+struct Event {
+  struct Stamp time;
+};
+void main() { struct Event e; e.time.hour = 1; }

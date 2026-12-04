@@ -12,6 +12,7 @@ const host = {
   listDir: p => { try { return fs.readdirSync(p); } catch (e) { return null; } },
   includeDirs: [], libDirs: [res], stdlib: true,
   asmFiles: () => [path.join(fx, 'Lcd.z80')],
+  zazyFiles: () => [path.join(fx, 'main.zz'), path.join(fx, 'util.zh')],
 };
 const ws = new Workspace(host);
 const main = path.join(fx, 'main.zz');
@@ -61,6 +62,16 @@ t('definition: asm("@LABEL") string jumps into the .z80', () => {
   const u = path.join(fx, 'util.zh'); const us = fs.readFileSync(u, 'utf8');
   const d = ws.definition(u, us, us.indexOf('@LCD_OUT') + 3);
   assert.strictEqual(base(d[0].file), 'Lcd.z80');
+});
+t('reverse jump: asm label @add -> the C function', () => {
+  const d = ws.zazyDefinitions('@add');
+  assert(d.length >= 1); assert.strictEqual(base(d[0].file), 'main.zz');       // definition first, prototypes after
+  assert(src.split('\n')[d[0].line].includes('uint16_t add(uint16_t a, uint16_t b) {'));
+});
+t('reverse jump: MAIN -> main(), _origin -> the global', () => {
+  assert.strictEqual(src.split('\n')[ws.zazyDefinitions('MAIN')[0].line].includes('void main()'), true);
+  assert.strictEqual(src.split('\n')[ws.zazyDefinitions('_origin')[0].line].includes('point_t origin'), true);
+  assert.deepStrictEqual(ws.zazyDefinitions('@nothing_here'), []);
 });
 t('definition: stdlib binding resolves into the bundled header', () => {
   const d = ws.definition(main, src + '\nvoid z(){ puts("x"); }', src.length + 'void z(){ '.length + 3);
@@ -121,6 +132,11 @@ t('completion: #include paths', () => {
   const items = ws.complete(main, s2, s2.length);
   assert(items.find(i => i.label === 'util.zh'));
 });
+t('completion: #pragma define is offered after #', () => {
+  const s2 = '#pr';
+  const items = ws.complete(main, s2, s2.length);
+  assert(items.find(i => i.label === 'pragma define'));
+});
 t('completion: nothing inside comments', () => {
   const s2 = src + '\n// hel';
   assert.deepStrictEqual(ws.complete(main, s2, s2.length), []);
@@ -175,5 +191,129 @@ t('stdlib bindings of the math functions are indexed', () => {
   const ix = ws.index(path.join(res, 'zazy.zh'));
   const names = new Set(ix.symbols.map(s => s.name));
   for (const f of ['sin', 'pow', 'f24_atan2', 'f16_exp', 'ldexp', 'fmod', 'gcd16', 'stdin_get', 'stdin_listen']) assert(names.has(f), f);
+});
+t('stdlib in zazy/lib of a parent folder is found when only the bundled copy is configured (go to definition of a struct from zazy.zh)', () => {
+  const root = path.join(__dirname, 'fixtures', 'proj2');
+  const f = path.join(root, 'assets', 'zazy', 'main.zz');
+  const text = fs.readFileSync(f, 'utf8');
+  const ws2 = new Workspace(Object.assign({}, host, { libDirs: [res], bundledLib: res, includeDirs: [], zazyFiles: () => [] }));
+  assert.strictEqual(ws2.stdlibPath(f), path.join(root, 'zazy', 'lib', 'zazy.zh'));
+  const d = ws2.definition(f, text, text.indexOf('Stamp') + 2);
+  assert.strictEqual(d.length, 1);
+  assert.strictEqual(path.relative(root, d[0].file), path.join('zazy', 'lib', 'zazy.zh'));
+  const d2 = ws2.definition(f, text, text.indexOf('time.hour') + 'time.'.length + 1);        // member of the struct from zazy.zh
+  assert.strictEqual(path.relative(root, d2[0].file), path.join('zazy', 'lib', 'zazy.zh'));
+});
+t('rename / references: scopes, struct fields, prototypes, asm placeholders, stdlib names refused', () => {
+  const root = path.join(__dirname, 'fixtures', 'proj3');
+  const f = path.join(root, 'main.zz');
+  const text = fs.readFileSync(f, 'utf8');
+  const w3 = new Workspace(Object.assign({}, host, { libDirs: [path.join(root, 'zazy', 'lib')], bundledLib: '/nonexistent', includeDirs: [root], zazyFiles: () => [f, path.join(root, 'util.zh')] }));
+  const refs = (needle, delta) => w3.references(f, text, text.indexOf(needle) + delta).map(r => path.basename(r.file) + ':' + (r.line + 1) + ':' + r.col);
+  assert.deepStrictEqual(refs('counter2', 1), ['main.zz:5:10', 'main.zz:6:13', 'main.zz:8:16']);          // local, one use is an asm {counter2} placeholder
+  assert.deepStrictEqual(refs('(uint8_t counter)', '(uint8_t '.length + 1), ['main.zz:3:21', 'main.zz:3:39']);  // the parameter is not the global
+  assert.deepStrictEqual(refs('counter = bump', 1), ['main.zz:7:2', 'main.zz:7:17', 'util.zh:3:8']);          // the global, not the prototype parameter
+  assert.deepStrictEqual(refs('origin.x', 'origin.'.length), ['main.zz:6:9', 'main.zz:9:14', 'util.zh:2:23']); // field, its declaration included
+  const r = w3.rename(f, text, text.indexOf('counter2') + 1, 'seconds');
+  assert.strictEqual(r.edits.length, 3);
+  assert(w3.rename(f, text, text.indexOf('putc') + 1, 'x').error);                                           // declared in zazy.zh
+  assert(w3.rename(f, text, text.indexOf('counter2') + 1, 'while').error);
+  assert(w3.rename(f, text, text.indexOf('counter2') + 1, 'bump').error);                                    // already a global
+});
+t('built-in syntax check: certain mistakes only, no false positives on valid code', () => {
+  const { checkSyntax } = require('../src/syntax');
+  const msgs = src => checkSyntax(src).map(d => (d.line + 1) + ':' + d.col + ' ' + d.message.split(' ')[0] + ' ' + d.message.split(' ')[1]);
+  const valid = 'struct P { uint8_t x; };\nuint8_t a[] = {\n 1,\n 2\n};\nenum { A, B\n};\nextern void g()\n  asm("@G");\nvoid f(uint8_t x)\n{\n  if (x)\n    x = 1;\n  else\n    x = 2;\n  for (;;)\n    x++;\n  while (x)\n    x--;\n  return\n    x;\n}\nvoid h() {\n  asm { LD A, 1 ; comment with ) and \n  }\n  uint8_t s[] = "a)b";\n  x = a\n    + b;\n}\n';
+  assert.deepStrictEqual(checkSyntax(valid), []);
+  assert.deepStrictEqual(msgs('void f() {\n  uint8_t x = 1\n  uint8_t y = 2;\n}\n'), ['2:14 missing \';\'']);
+  assert.deepStrictEqual(msgs('void f() {\n  foo(1)\n  bar();\n}\n'), ['2:7 missing \';\'']);
+  assert.deepStrictEqual(msgs('void f() {\n  x = 1\n}\n'), ['2:6 missing \';\'']);
+  assert.deepStrictEqual(msgs('void f() {\n  while (1) {\n    break\n  }\n}\n'), ['3:4 missing \';\'']);
+  assert.deepStrictEqual(msgs('void f() {\n  x = (1;\n'), ["1:9 unclosed '{':", "2:6 unclosed '(':"]);
+  assert.strictEqual(checkSyntax('void f() {\n  if (x {\n  }\n}\n')[0].message.startsWith("expected ')'"), true);
+  assert.strictEqual(checkSyntax('void f() { x = 1; }\n}\n')[0].message.startsWith("unexpected '}'"), true);
+  assert.deepStrictEqual(msgs('void f() {\n  puts("abc);\n}\n'), ['2:7 unterminated string:']);   // nothing else: a lost quote hides the brackets after it
+  assert.deepStrictEqual(msgs('/* never ends\nvoid f() {}\n'), ['1:0 unterminated comment:']);
+  assert.deepStrictEqual(msgs('void f() {\n  asm { LD A, 1\n'), ["2:2 unclosed 'asm"]);
+});
+t('macroUses: #define names are found where they are used (also in #ifdef), not inside asm or comments', () => {
+  const dir = path.join(__dirname, 'fixtures', 'proj3');
+  const f = path.join(dir, 'macros.zz');
+  const text = '#define FS_SIZE 0x10\n#define FS_SUPER ((uint8_t*)0xC000)\n#ifdef FS_SIZE\n#endif\nuint8_t buf[FS_SIZE];   // FS_SIZE in a comment\nuint8_t f() { asm { LD A, FS_SIZE }\n  return FS_SUPER[0] + FS_SIZE; }\n';
+  const w4 = new Workspace(Object.assign({}, host, { includeDirs: [dir], zazyFiles: () => [] }));
+  w4.setTextIfDifferent(f, text);
+  const uses = w4.macroUses(f, text).map(u => (u.line + 1) + ':' + u.col + ':' + u.len);
+  assert.deepStrictEqual(uses, ['3:7:7', '5:12:7', '7:9:8', '7:23:7']);
+});
+t('built-in syntax check: more than 3 parameters', () => {
+  const { checkSyntax } = require('../src/syntax');
+  const m = src => checkSyntax(src).map(d => (d.line + 1) + ':' + d.col + ' ' + d.message.slice(0, 20));
+  assert.deepStrictEqual(m('uint8_t f(uint8_t a, uint8_t b, uint8_t c, uint8_t d) { return a; }\n'), ["1:8 'f' has 4 parameters"]);
+  assert.deepStrictEqual(m('uint8_t f(uint8_t a, uint8_t b, uint8_t c);\nvoid g(void);\nvoid h();\nstruct P* k(struct P* p, uint16_t b, uint8_t c) { return p; }\n'), []);
+  assert.deepStrictEqual(m('extern void e(uint8_t a, uint8_t b, uint8_t c, uint8_t d) asm("@E", in(A, DE, BC));\n'), ["1:12 'e' has 4 parameters"]);
+  assert.deepStrictEqual(m('void f(void (*cb)(uint8_t a, uint8_t b), uint8_t x) { }\ntypedef void (*task_t)(uint8_t a, uint8_t b, uint8_t c, uint8_t d);\nvoid main() { f(a, b, c, d); g(1, 2, 3, 4); }\n'), []);
+});
+t('declaration in an if condition: definition, references and scope (if + else, not after)', () => {
+  const f = path.join(fx, 'cond.zz');
+  const text = 'uint16_t find(uint16_t d);\nuint16_t exists = 7;\nuint16_t g(uint16_t d) {\n  if (const uint16_t exists = find(d)) return exists;\n  else return exists + 1;\n}\nuint16_t h() { return exists; }\n';
+  const w = new Workspace(Object.assign({}, host, { zazyFiles: () => [f] }));
+  const off = (needle, nth = 0) => { let i = -1; for (let k = 0; k <= nth; k++) i = text.indexOf(needle, i + 1); return i; };
+  const d = w.definition(f, text, off('return exists;') + 'return '.length + 1);
+  assert.strictEqual(d[0].line + 1, 4);                                                   // the local declared in the if
+  assert.strictEqual(d[0].col, 21);
+  const d2 = w.definition(f, text, off('exists + 1') + 1);                                // still in scope in the else
+  assert.strictEqual(d2[0].line + 1, 4);
+  const d3 = w.definition(f, text, off('return exists; }') + 'return '.length + 1);       // after the if: the global
+  assert.strictEqual(d3[0].line + 1, 2);
+  const refs = w.references(f, text, off('exists = find') + 1).map(r => (r.line + 1) + ':' + r.col);
+  assert.deepStrictEqual(refs, ['4:21', '4:46', '5:14']);
+});
+t('#pragma optimize: one function, one statement, an on / off region; levels on the function symbols; hover', () => {
+  const f = path.join(fx, 'opt.zz');
+  const text = [
+    'void a() {}',                              // 0
+    '#pragma optimize O1',                       // 1
+    'void b() { uint8_t x = 3;',                // 2
+    '  #pragma optimize O3',                     // 3
+    '  while (x) { x--; }',                     // 4
+    '  x = 1; }',                               // 5
+    '#pragma optimize O2 on',                  // 6
+    'void c() {}',                              // 7
+    'void d() {}',                              // 8
+    '#pragma optimize O2 off',                     // 9
+    'void e() {}',                              // 10
+    '#pragma optimize O0',                       // 11
+    'uint8_t proto(uint8_t a);',                // 12
+    'uint8_t proto(uint8_t a) { return a; }',   // 13
+  ].join('\n') + '\n';
+  const w = new Workspace(Object.assign({}, host, { zazyFiles: () => [f] }));
+  const o = w.optimizeScopes(f, text);
+  assert.deepStrictEqual(o.scopes.map(s => [s.kind, s.level, s.pragmaLine, s.line, s.endLine]), [
+    ['function', 1, 1, 2, 5], ['statement', 3, 3, 4, 4], ['region', 2, 6, 6, 9], ['function', 0, 11, 13, 13]]);      // the prototype does not use the pragma up
+  assert.deepStrictEqual(o.functions.map(x => [x.name, x.level, x.via]), [['b', 1, 'pragma'], ['c', 2, 'region'], ['d', 2, 'region'], ['proto', 0, 'pragma']]);
+  const off = needle => text.indexOf(needle);
+  const hc = w.hover(f, text, off('void c') + 6);
+  assert(/Optimisation: -O2/.test(hc.markdown) && /line 7/.test(hc.markdown), hc.markdown);
+  assert(!/Optimisation/.test(w.hover(f, text, off('void a') + 6).markdown));                                          // no pragma: nothing to say
+  assert(!/Optimisation/.test(w.hover(f, text, off('void e') + 6).markdown));
+  assert(/next statement only/.test(w.hover(f, text, off('optimize O3') + 2).markdown));
+  assert(/Region up to the `off` on line 10/.test(w.hover(f, text, off('optimize O2 on') + 2).markdown));
+  assert(/function `b` only/.test(w.hover(f, text, off('optimize O1') + 2).markdown));
+  // the older spelling (`optimize 1`, `push 2`, `pop`) gives the same scopes
+  const old = text.replace('optimize O2 on', 'optimize push 2').replace('optimize O2 off', 'optimize pop').replace(/optimize O(\d)/g, 'optimize $1');
+  assert.deepStrictEqual(w.optimizeScopes(f, old).scopes.map(s => [s.kind, s.level, s.pragmaLine, s.line, s.endLine]), o.scopes.map(s => [s.kind, s.level, s.pragmaLine, s.line, s.endLine]));
+});
+t('grammar: #pragma optimize O2 / O2 on / O2 off are highlighted', () => {
+  const g = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'syntaxes', 'zazy.tmLanguage.json'), 'utf8'));
+  const rule = g.repository.preprocessor.patterns.find(r => r.match && /\(optimize\)/.test(r.match));
+  assert(rule, 'rule exists');
+  const re = new RegExp(rule.match);
+  const scopes = line => { const m = re.exec(line); if (!m) return null; const o = []; for (const k of Object.keys(rule.captures)) if (m[k]) o.push(m[k] + ':' + rule.captures[k].name.split('.').slice(-2)[0] === undefined ? '' : m[k] + ':' + rule.captures[k].name.replace(/\.zazy$/, '').split('.').pop()); return o; };
+  assert.deepStrictEqual(scopes('#pragma optimize O2'), ['#:directive', 'pragma:directive', 'optimize:optimize', 'O2:optlevel']);
+  assert.deepStrictEqual(scopes('  #pragma optimize O3 on // hot'), ['#:directive', 'pragma:directive', 'optimize:optimize', 'O3:optlevel', 'on:optstate']);
+  assert.deepStrictEqual(scopes('#pragma optimize default off').slice(3), ['default:optlevel', 'off:optstate']);
+  assert.deepStrictEqual(scopes('#pragma optimize push 2').slice(3), ['push:optimize', '2:optlevel']);
+  assert.deepStrictEqual(scopes('#pragma optimize pop').slice(3), ['pop:optimize']);
+  assert.strictEqual(scopes('#pragma optimized O2'), null);
 });
 console.log('\n' + n + ' passed' + (process.exitCode ? ', some FAILED' : ''));

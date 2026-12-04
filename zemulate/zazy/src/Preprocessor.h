@@ -1,4 +1,5 @@
 #pragma once
+#include <cstring>
 #include <map>
 #include <set>
 #include <filesystem>
@@ -11,6 +12,9 @@ namespace Zazy {
  *
  *   #include "file" / <file>        (searched next to the including file, then in -I dirs)
  *   #include "x.z80"                (not read: remembered and emitted as INCLUDE in the asm output)
+ *   #pragma define NAME             emitted as `DEFINE NAME` in the asm output, in source order with the asm #includes
+ *                                   (so it can switch on an IFDEF block of a library included right after it)
+ *   #pragma asm LINE                one verbatim asm line (`ALLOWED_INTERRUPTS EQU IM_KEYBOARD`), same place and order
  *   #define NAME body               object like macro
  *   #define NAME(a, b, ...) body    function like macro, with `#a`, `a ## b` and __VA_ARGS__
  *   #undef  #if #ifdef #ifndef #elif #else #endif  (with defined(X) and C integer expressions)
@@ -37,7 +41,7 @@ public:
   }
 
   std::vector<std::string> includeDirs;
-  std::vector<std::string> asmIncludes;        // .z80 files to INCLUDE in the generated asm
+  std::vector<std::string> asmIncludes;        // .z80 files to INCLUDE in the generated asm; "\x01TEXT" entries are verbatim asm lines (`DEFINE NAME`, `#pragma asm`)
   std::vector<std::string> preludes;           // files processed before the main file (the standard header)
   std::map<std::string, Macro> macros;
 
@@ -72,6 +76,7 @@ private:
   struct Cond { bool active; bool taken; bool seenElse; bool parent; };
 
   std::vector<Cond> conds;
+  std::vector<std::string> optFrames;   // levels of the open `#pragma optimize LEVEL on` regions
   std::set<std::string> once;
   std::string curFile;
   int curLine = 0;
@@ -242,6 +247,56 @@ private:
     if (word == "error") { err(f, line, "#error " + rest); return; }
     if (word == "warning") { warn(f, line, rest); return; }
     if (word == "pragma") {
+      if (rest.compare(0, 6, "define") == 0 && (rest.size() == 6 || rest[6] == ' ' || rest[6] == '\t')) {
+        std::string nm = Trim(rest.substr(6));
+        if (nm.empty() || nm.find_first_of(" \t") != std::string::npos) { err(f, line, "#pragma define needs one name"); return; }
+        std::string item = std::string("\x01") + "DEFINE " + nm;
+        if (std::find(asmIncludes.begin(), asmIncludes.end(), item) == asmIncludes.end()) asmIncludes.push_back(item);
+        return;
+      }
+      if (rest.compare(0, 3, "asm") == 0 && (rest.size() == 3 || rest[3] == ' ' || rest[3] == '\t')) {
+        std::string ln = Trim(rest.substr(3));
+        if (ln.empty()) { err(f, line, "#pragma asm needs an asm line"); return; }
+        std::string item = "\x01" + ln;
+        if (std::find(asmIncludes.begin(), asmIncludes.end(), item) == asmIncludes.end()) asmIncludes.push_back(item);
+        return;
+      }
+      if (rest.compare(0, 8, "optimize") == 0 && (rest.size() == 8 || rest[8] == ' ' || rest[8] == '\t')) {
+        // #pragma optimize O2            the next function / statement only
+        // #pragma optimize O2 on         everything up to the matching `off`
+        // #pragma optimize O2 off        end of that region
+        // (LEVEL is O0..O3 or default; the older spellings `optimize 2`, `optimize push 2`, `optimize pop` still work)
+        // Everything becomes marker identifiers that the Parser turns into levels.
+        std::istringstream is(rest.substr(8));
+        std::string w1, w2, w3;
+        is >> w1 >> w2 >> w3;
+        auto level = [](const std::string& x) -> std::string {
+          if (x == "default") return x;
+          if (x.size() == 2 && x[0] == 'O' && x[1] >= '0' && x[1] <= '3') return x.substr(1);
+          if (x.size() == 1 && x[0] >= '0' && x[0] <= '3') return x;
+          return "";
+        };
+        std::string mark, lv = level(w1);
+        if (!lv.empty() && w3.empty() && (w2.empty() || w2 == "on" || w2 == "off")) {
+          if (w2.empty()) mark = lv == "default" ? lv : "set_" + lv;
+          else if (w2 == "on") { mark = "push_" + lv; optFrames.push_back(lv); }
+          else {
+            if (optFrames.empty()) { err(f, line, "#pragma optimize " + w1 + " off without a matching `on`"); return; }
+            if (optFrames.back() != lv) { err(f, line, "#pragma optimize " + w1 + " off does not match the open region `" + (optFrames.back() == "default" ? "default" : "O" + optFrames.back()) + " on`"); return; }
+            optFrames.pop_back();
+            mark = "pop";
+          }
+        } else if (w1 == "pop" && w2.empty()) {
+          if (!optFrames.empty()) optFrames.pop_back();
+          mark = "pop";
+        } else if (w1 == "push" && !level(w2).empty() && w3.empty()) {
+          mark = "push_" + level(w2);
+          optFrames.push_back(level(w2));
+        }
+        if (mark.empty()) { err(f, line, "#pragma optimize expects O0..O3 or default, optionally followed by on / off"); return; }
+        emit(out, "__zz_opt_" + mark + ";", f, line);
+        return;
+      }
       if (rest == "once") {
         std::error_code ec;
         once.insert(std::filesystem::weakly_canonical(f, ec).string());

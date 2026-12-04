@@ -229,6 +229,7 @@ private:
     }
     auto a = std::make_shared<Expr::Assign>(ASSIGN, target, init);
     a->tok = tok;
+    a->isInit = true;
     auto es = std::make_shared<Stmt::ExprStmt>(a);
     es->tok = tok;
     out.push_back(es);
@@ -261,6 +262,7 @@ private:
     fi->isStatic = d->isStatic;
     fi->isNaked = d->isNaked;
     fi->isInterrupt = d->isInterrupt;
+    if (d->isUsedMark) fi->isUsedMark = true;
     if (d->body) fi->defined = true;
 
     if (d->bind.bound) {
@@ -282,6 +284,12 @@ private:
       if (d->isNaked) err(d->tok, "'" + d->name + "' cannot be both naked and interrupt");
     }
     if (d->body && d->bind.bound) fi->used = true;                // named entry points are referenced from asm
+  }
+
+  /** a function is referenced: remember who by (for dead function removal) */
+  void noteRef(FuncInfo* f) {
+    f->used = true;
+    if (fn) fn->callees.insert(f); else f->rootRef = true;
   }
 
   void checkBinding(Decl::Func* d) {
@@ -539,7 +547,7 @@ private:
       Symbol* s = lookup(n);
       if (!s) fail(a->tok, "asm refers to unknown name '" + n + "'");
       s->used = true;
-      if (s->kind == Symbol::FUNC) { s->fn->used = true; }
+      if (s->kind == Symbol::FUNC) noteRef(s->fn);
       bool dup = false;
       for (auto& r : a->refs) if (r.first == n) dup = true;
       if (!dup) a->refs.push_back({n, s});
@@ -550,8 +558,9 @@ private:
   void localVar(Decl::Var* v) {
     if (scopes.back().count(v->name)) fail(v->tok, "redefinition of '" + v->name + "' in this scope");
     Symbol* s;
-    if (v->isStatic || v->isConst) {
-      // static (and const) locals live in RAM / ROM like globals
+    if (v->isStatic || (v->isConst && !v->type->isScalar())) {
+      // static locals and const arrays / structs live in RAM / ROM like globals; a const scalar is an ordinary
+      // local whose type is read only, so `const uint16_t x = f();` works
       s = newSym(Symbol::GLOBAL, v->name, v->type);
       s->label = "_" + mangle(fn->name) + "_" + mangle(v->name) + (staticSeq ? "_" + std::to_string(staticSeq) : "");
       staticSeq++;
@@ -847,7 +856,7 @@ private:
       const auto& bd = s->fn->decl->bind;
       if (bd.bound && (!bd.in.empty() || !bd.out.empty() || s->fn->label[0] == '$' || s->fn->label.compare(0, 4, "RST ") == 0))
         fail(v->tok, "'" + v->name + "' uses its own register convention, a pointer to it would call it the wrong way");
-      s->fn->used = true; s->used = true;
+      noteRef(s->fn); s->used = true;
       v->sym = s; v->ty = Types::ptr(s->type); v->lval = false;
       return;
     }
@@ -1081,7 +1090,7 @@ private:
     expr(a->target);
     if (!a->target->lval) fail(a->tok, "left side of assignment is not a variable");
     if (a->target->ty->isArray()) fail(a->tok, "cannot assign to an array");
-    if (Types::readOnly(a->target->ty)) fail(a->tok, "assignment of read-only object");
+    if (!a->isInit && Types::readOnly(a->target->ty)) fail(a->tok, "assignment of read-only object");
     Type* tt = a->target->ty;
     a->ty = tt;
     if (a->op == ASSIGN) {
@@ -1236,7 +1245,7 @@ private:
     }
     if (!s) fail(v->tok, "call to undeclared function '" + v->name + "'");
     FuncInfo* f = s->fn;
-    f->used = true;
+    noteRef(f);
     v->sym = s; v->ty = s->type;
     if (fn) fn->hasCalls = true;
     if (c->args.size() != f->type->params.size())

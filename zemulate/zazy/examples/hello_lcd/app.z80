@@ -1,7 +1,7 @@
 ;; configuration + libraries that INIT.z80 needs (written once, shared by every zazy program)
 ;; INIT.z80 itself includes ASCII, DEFS, LCD, TIMER, KEYBOARD and EVENT_LOOP (all of them have include guards).
 INCLUDE "../../lib/DEFS.z80"
-ALLOWED_INTERUPTS EQU IM_RTC
+ALLOWED_INTERRUPTS EQU IM_RTC
 INCLUDE "../../lib/HEX.z80"
 INCLUDE "../../src/lib/Utils.z80"
 INCLUDE "../../src/lib/String.z80"

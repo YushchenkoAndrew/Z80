@@ -23,9 +23,9 @@ namespace Bus {
     auto mmu = Registry::KR580VV55->pinsB();
 
     switch((addr16 & 0xC000) >> 14) {
-      case MUX::MREQ::W27C512: return Registry::W27C512->Read(addr | ((mmu & 0x03) << 14), true);
+      case MUX::MREQ::W27C512:  return Registry::W27C512->Read(addr | ((mmu & 0x03) << 14), true);
       case MUX::MREQ::HY62256A: return Registry::HY62256A->Read(addr, true);
-      case MUX::MREQ::KM28C17: break;
+      case MUX::MREQ::KM28C17:  return Registry::KM28C17->Read(addr, true);
       case MUX::MREQ::STACK: {
         switch((addr16 & 0x3000) >> 12) {
           case MUX::STACK::IMS1423_1: 
@@ -45,7 +45,7 @@ namespace Bus {
     switch((addr16 & 0xC000) >> 14) {
       case MUX::MREQ::W27C512: return 0x00;
       case MUX::MREQ::HY62256A: return Registry::HY62256A->Write(addr, data, true);
-      case MUX::MREQ::KM28C17: break;
+      case MUX::MREQ::KM28C17:  return Registry::KM28C17->Write(addr, data, true);
       case MUX::MREQ::STACK: {
         switch((addr16 & 0x3000) >> 12) {
           case MUX::STACK::IMS1423_1: 

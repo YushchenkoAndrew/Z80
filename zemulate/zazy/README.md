@@ -19,19 +19,26 @@ make                       # builds ./zazy and tools/z80run (a tiny headless Z80
 ./zazy --bare -o t.z80 t.zz                        # test mode: own reset code, RST 0x10 -> OUT (0x00),A
 ```
 
+`make build` compiles your program from the folder that holds `zazy/` and `assets/`: it runs `zazy -O3 --init ../lib/INIT.z80 --lib zazy/lib assets/zazy/main.zz`
+(the result is `assets/zazy/main.z80`). Override any part: `make build OPT=-O1 MAIN=assets/zazy/other.zz INIT=... ROOT=.. ZFLAGS="-D DEBUG=1"`.
+
 | option | meaning |
 |---|---|
 | `--init PATH` | `INCLUDE` path of your `INIT.z80` (default `lib/INIT.z80`, relative to where the *assembler* runs) |
 | `--math PATH` | `INCLUDE` path of `Math.z80` (default `src/lib/Math.z80`), added automatically when the code calls `@MUL16x8` / `@DIV8` / `@DIV16x8` (only with `--hand-math`) |
+| `--lib DIR` | folder of `zazy.zh`. It also says where the other libraries are: the output `INCLUDE`s `DIR/MATH.z80` (and `DIR/INIT.z80`, `DIR/Math.z80` when they exist) unless `--init` / `--float-lib` / `--math` name them. A relative `DIR` is written relative to the output file (the assembler resolves an `INCLUDE` from the folder of the `.z80`): `zazy -O2 --lib zazy/lib assets/zazy/main.zz` gives `INCLUDE "../../zazy/lib/MATH.z80"` |
 | `--hand-math` | call your `@MUL16x8` / `@DIV8` / `@DIV16x8` where they are exact, instead of the built in (faster) routines |
 | `--data-base ADDR` | RAM address of the globals (default `0x8000`, SRAM) |
 | `--no-comments` | plain asm without the explanatory comments |
+| `-O0` `-O1` `-O2` `-O3` | optimisation level, see "Optimising" below (default `-O0`: the code exactly as before). `-O1` = smallest code, `-O2` = same optimiser with the fast runtime routines, `-O3` = fastest |
 | `--no-stdlib` | do not read `lib/zazy.zh` |
 | `-I DIR`, `-D NAME=VAL` | include folder, macro |
 | `--tokens`, `--ast`, `--repl` | debugging aids |
 
 `lib/zazy.zh` (read automatically) holds the `extern` bindings to your routines: `putc`, `puts`,
 `lcd_init`, `lcd_putc`, `bin_bcd`, `hex_display`, `event_push`, `inb`, `outb`, ... Add your own the same way.
+
+`struct DateTime { year 0..99, month, day, hour, minute, second }` and `rtc_get(&d)` / `rtc_set(&d)` (bound to `@RTC_GET_DATETIME` / `@RTC_SET_DATETIME` of your `RTC.z80`) are in `lib/zazy.zh` too.
 
 ### How a program meets `INIT.z80`
 
@@ -42,6 +49,11 @@ make                       # builds ./zazy and tools/z80run (a tiny headless Z80
   libraries the *program* calls (`@HEX`/`@REVERSE` live in HEX.z80, `@PRINT` in Utils, `@STR_PRINT` in String, `@BIN_BCD`/`@BCD_BIN` in Adapter); put them once in an asm file and
   `#include "app.z80"` it (see `examples/hello_lcd/app.z80`). `#include "x.z80"` is passed through
   to the output as `INCLUDE "x.z80"`, `#include "x.zh"` is a normal zazy header.
+  `#pragma define NAME` is passed through as `DEFINE NAME` in the same place and in source order with those includes, so it can switch on an
+  `IFDEF NAME` block of the library included right after it (`#pragma define STRCMP` + `#include "../lib/UTILS.z80"`). It is not the C macro
+  `#define` (that one never reaches the asm), and a top level `asm { DEFINE X }` does not work for this: asm blocks are emitted below the includes.
+  `#pragma asm LINE` is the general form: one verbatim asm line in the same place and order (`#pragma asm ALLOWED_INTERRUPTS EQU IM_KEYBOARD`).
+  Like `asm {}` it lands after the `INCLUDE` of `INIT.z80`.
 
 ## The language
 
@@ -60,6 +72,7 @@ C, reduced to what is useful here.
   names. A call loads the target into `IY` and does `CALL @ZZ_ICALL` (`JP (IY)`), so the normal
   argument registers stay free: up to **3 parameters**, same as a direct call. Functions bound to
   their own registers with `in(...)`/`out(...)` cannot be pointed to.
+* `used void f() { ... }` marks a function that must survive dead function removal (`-O1`/`-O2`/`-O3`), e.g. one that only your own asm calls by label.
 * `interrupt void f() { ... }` saves every register pair the body can touch (it looks at the generated
   code: a leaf handler pushes just `AF`/`HL`, a bound routine's `clobber(...)` list is honoured, raw
   asm or an unbound call means all) and restores them before `RET`. It is meant for your `RST38`
@@ -67,8 +80,15 @@ C, reduced to what is useful here.
   `void f() asm("@RTC_ALARM_EXEC") { ... }` gives a definition a label of your choosing (the entry
   of your vector table); such a function is always emitted.
 * `__at(0x7000)` pins a global to an address (memory mapped I/O): `uint8_t port __at(0x7000);`
-* Raw asm anywhere: `asm { LD A, ({x}) ; ADD A, ({gv}) ; LD ({x}), A }`. `{name}` expands to the
-  operand text of a variable: `IX+3` for a local (so write `({x})`), `_name` for a global; a function
+* Raw asm anywhere, one instruction per line (`;` starts a comment up to the end of the line, so `asm { LD A, 1 ; RET }` on one line does not close):
+  ```
+  asm {
+    LD A, ({x})
+    ADD A, ({gv})
+    LD ({x}), A
+  }
+  ```
+  `{name}` expands to the operand text of a variable: `IX+3` for a local (so write `({x})`), `_name` for a global; a function
   name gives its label. `naked` functions have no prologue/epilogue.
 * Hand written routines are bound with `extern`:
 
@@ -102,6 +122,83 @@ C, reduced to what is useful here.
 * `JR` is used when the target is within reach, `JP` otherwise (the assembler silently truncates a
   too-long `JR`, so the compiler computes exact instruction sizes itself).
 * 16 bit loads through a pointer use your `RST 0x20`.
+
+### Optimising (`-O0` / `-O1` / `-O2` / `-O3`)
+
+`-O0` (default) emits the code exactly as described above, except that `static` functions nothing emitted can reach are dropped (also through other statics, so a header made of `static` functions costs nothing until you call one).
+Every level produces the same observable behaviour: `tests/opt.py` runs all `tests/cases` at all levels and
+compares the output, `tests/fuzz.py -O3` does the same for random expressions and `tests/fuzzflow.py` for random
+programs with loops, `if`, `switch`, `break` / `continue`, calls, arrays and pointers (compiled at all four levels, output must be identical).
+
+| level | what it does |
+|---|---|
+| `-O1` | **dead function removal**: only functions reachable from `main` / `setup` are emitted (a header full of helpers costs nothing unless used). Always kept: `main`, `setup`, `interrupt` functions, functions with an `asm("@LABEL")` binding, functions whose name appears in a global initialiser or in asm outside any function, and anything marked `used`. |
+| | **no stack for the first operand**: in `a op b` where both sides are expressions, the first value waits in `B` (8 bit) or `DE` (16 bit) instead of `PUSH`/`POP` when the code of the second side provably leaves that register alone. |
+| | **liveness based clean-up** (`src/Codegen/Opt.h`, ideas of MDLZ80Optimizer, see below): a backward data flow over the branch graph tells which registers and flags are still needed after every instruction. With it: dead loads and ALU ops are deleted; a register or frame slot that already holds the value is not loaded again (`LD A,(IX+3)` twice, `LD (IX+0),L / LD L,(IX+0)`, the value just stored, a constant held in another register); `LD A,(IX+d) / LD L,A` becomes `LD L,(IX+d)`; `LD A,n / LD (IX+d),A` becomes `LD (IX+d),n`; `LD A,0` -> `XOR A`; `CP 0` -> `OR A`; `SUB 1` / `ADD A,1` / `CP 1` -> `DEC A` / `INC A` when the carry (and `A`) are dead; `OR A` after `AND` / `OR` / `XOR` or with dead flags is deleted; `LD A,(IX+d) / INC A / LD (IX+d),A` -> `INC (IX+d)`. Calls to your own functions and bound routines only read the registers of their parameters, so argument set-up is cleaned up too. |
+| | **branches**: jump threading (a jump to a `JP` goes straight to its target), `JP` to a `RET` becomes `RET` / `RET cc`, `Jcc X / JP Y / X:` becomes `Jncc Y`. |
+| | **frame elimination and registers for locals**: a function whose `(IX+d)` slots are never address-taken loses stores nobody reads; each remaining slot that is not live across a call (and does not collide with another value) moves into `B` / `C` / `D` / `E` (hot loop slots first): `LD A,(IX+d)` is 19 T-states and 3 bytes, `LD A,B` 4 and 1. When no slot is left the whole `PUSH IX / LD IX,-n / ADD IX,SP / LD SP,IX` ... `POP IX` frame disappears. Also `LD L,n / LD H,m` (and `D`/`E`, `B`/`C`) -> one `LD HL,nm`. |
+| | **compact runtime**: the multiply / divide routines (`ZZ_MUL8`, `ZZ_MUL8W`, `ZZ_MUL16`, `ZZ_DIV8`, `ZZ_DIV16x8`, `ZZ_DIVU16`, `ZZ_DIVS16`) are linked as loop versions, 14-45 bytes each instead of 100-320 for the unrolled ones, same register contracts. They are 3-6 times slower. `-O1` is the **small** level. |
+| `-O2` | the `-O1` optimiser with the **unrolled (fast, large) runtime routines**: everything above except the compact loops. Faster than `-O0` on the test programs and still smaller. |
+| `-O3` | the **fastest** level, memory is not a concern: `-O2` plus **loop inversion**: `L: test / Jcc exit / body / JP L` becomes `JP L / body / L: test / Jncc body`, one jump less per iteration (12 T-states); **shift runs**: `SRL A` x n / `ADD A,A` x n become `RRCA` / `RLCA` x min(n, 8-n) + `AND mask` when every flag is dead; **tail calls**: `CALL x` directly before `RET` becomes `JP x` (frameless functions). |
+
+#### `#pragma optimize`: another level for part of the program
+
+```c
+#pragma optimize O1          // the NEXT function (or statement) only, then back to the level in effect
+void boot_screen() { ... }   // runs once: -O1
+
+void main() {
+  #pragma optimize O3        // in front of a statement inside a body: that statement only
+  while (n--) { ... }        // -O3 loop
+
+  #pragma optimize O0
+  uint8_t a = 1, b = a + 2;  // a declaration counts as a statement
+}
+
+#pragma optimize O3 on       // everything up to the matching `off`
+uint8_t crc8(...) { ... }
+uint8_t checksum(...) { ... }
+#pragma optimize O3 off      // back to the level before the `on`
+```
+
+`#pragma optimize default` cancels a single pragma that has not been used yet (`default on` / `default off` work as well). A function declaration without a body does not
+use a single pragma up, the next definition does. A single pragma inside an `on` region wins for its function / statement, the region level is back after it.
+The pragma must be in front of a function or a statement. A bad level, an `off` without an `on`, or an `off` whose level is not the one of the open `on`, is a compile
+error. (The older spelling `optimize 1`, `optimize push 3`, `optimize pop` is still accepted.)
+
+**What a level means for a function** (the one where it is *defined*): the code generator, the liveness clean-up, the register locals, loop inversion,
+tail calls, and which mul / div routine it calls (`-O1` the compact ones, the others the unrolled ones; when the program links an unrolled routine anyway the
+`-O1` code uses it too: no bytes saved by a second copy, and it is faster). `#pragma optimize O0` keeps a function as written (and, like at `-O0`, a non-`static`
+one is never removed as unused).
+
+**What it means for a statement** inside a function: the code generated for that statement (and everything nested in it) follows the level: which mul / div routine
+it calls, whether its first operand waits in `B` / `DE` instead of the stack, and, for `-O3`, loop inversion, shift runs and tail calls of exactly that code.
+The register clean-up (liveness, frame slots) works on the whole function at once at the highest level found in it, so `#pragma optimize O1` on a statement in an `-O0`
+function also cleans up the rest of that function; a `0` on a statement cannot switch the clean-up off for it (put the whole function at `0` for that).
+
+What to expect: `-O1`, `-O2` and `-O3` differ in size only by the runtime routines (`-O1`: 14-45 bytes each, the others 100-320 each), so a region at
+a higher level costs nothing unless it multiplies or divides by variables. The speed gap between `-O1` and `-O3` is the compact runtime (3-6 times slower
+mul / div) plus about 5 % from loop inversion and shift runs. `tests/regions.py` measures `tests/regions/demo.zz` (hot loops plus cold printing):
+
+| variant | bytes | vs `-O0` | T-states | vs `-O0` |
+|---|---|---|---|---|
+| `-O0` | 1263 | | 13038048 | |
+| `-O1` | 858 | -32.1 % | 7556418 | -42.0 % |
+| `-O2` | 1049 | -16.9 % | 7546112 | -42.1 % |
+| `-O3` | 1049 | -16.9 % | 7180137 | -44.9 % |
+| `-O1` + hot functions at `-O3` (`-D MIXED`) | 858 | -32.1 % | 7190639 | -44.8 % |
+
+If the hot code itself multiplies or divides by variables it needs the unrolled routines, and then the mixed build is as big as `-O3` (the compact
+routines are only worth it for code that rarely divides).
+
+A function that contains raw `asm` is never touched by the liveness passes (the compiler cannot see what the asm does).
+`python3 tests/opt.py --table` prints size and T-states of every test program at the four levels.
+Not done (would need a register allocator): keeping loop counters / hot locals in `B`/`C`, inlining, unrolling.
+
+**Credits.** The liveness constraints ("register / flag not used after") and many of the rewrites are the ones
+from [MDLZ80Optimizer](https://github.com/santiontanon/mdlz80optimizer) by Santiago Ontanón (Apache License 2.0), whose
+`pbo-patterns.txt` was the checklist for what a Z80 peephole optimiser should know. zazy re-implements the relevant rules
+natively on its own instruction list, it does not use MDL's code or pattern files.
 
 ## Embedding zazy in a program (the emulator)
 
@@ -206,6 +303,9 @@ Two types, both done in software by `lib/MATH.z80` (pure Z80 asm in your dialect
 5. Compound assignment whose target has side effects (`a[i++] += 2`) is rejected with an error.
 6. `interrupt` returns with `RET` (what your dispatcher expects), not `RETI`/`RETN`; for a raw hardware
    vector write the `EI`/`RETI` yourself in a `naked` function.
+7. **`if (type name = expr)`** (as in C++) is accepted: the variable lives in the `if` and its `else`, e.g.
+   `if (const uint16_t hit = dir_find(d, name)) return hit;`. A `const` scalar local may have a run time
+   initializer (const arrays and structs still live in ROM and need constants).
 
 ## Tests
 
@@ -213,7 +313,7 @@ Two types, both done in software by `lib/MATH.z80` (pure Z80 asm in your dialect
 ZAZY_ASM=/path/to/your/assembler make test      # default: the harness used while writing this
 ```
 
-* `tests/cases/*.zz` - 22 feature programs (functions, pointers, arrays, strings, structs, macros,
+* `tests/cases/*.zz` - 26 feature programs (functions, pointers, arrays, strings, structs, macros,
   control flow, compound ops, width rules, asm, long jumps, function pointers, interrupt handlers, float_24t / float_16t, math functions...). Expected output sits in `//> ` lines.
 * `tests/mulconst.py`, `tests/divconst.py` - `x * K`, `x / K`, `x % K` for hundreds of constants (`--all`: ~9500 multipliers) and variable operands, compared with Python.
 * `tests/floatlib.py` - every `lib/MATH.z80` routine on thousands of vectors against an exact Python model (`+ - * / sqrt`, conversions, compare, f16),
@@ -221,6 +321,10 @@ ZAZY_ASM=/path/to/your/assembler make test      # default: the harness used whil
   `tests/floaterr.py` - the compile errors and warnings of the float rules; `tests/jrlint.py` - a `JR`/`DJNZ` out of range.
 * `tests/initmode.py ASSETS` - programs built with `--init` on top of your real `INIT.z80` (incl. a zazy stdin listener) and `tests/stdin.py ASSETS`, `tests/scancode.py ASSETS` (every scan code under 24 Shift/Ctrl/Caps states), `tests/keys.py ASSETS` (typing sequences through the real keyboard interrupt, `z80run --in-seq`) -
   the stdin ring buffer / listener of your `KEYBOARD.z80` (wrap-around, full buffer, full event queue, type-ahead, the keyboard interrupt handler).
+* `tests/fuzzflow.py` - random programs with loops, `if`, `switch`, calls, arrays and pointers; the output at `-O0` to `-O3` must be identical (no model needed).
+* `tests/divmul16.py` - signed / unsigned 16 bit `*` `/` `%` on variables against Python at every level; `tests/divconst.py` / `tests/mulconst.py` honour `ZAZY_OPT="-O1"` (`-O2`, `-O3`).
+* `tests/regions.py` - footprint and speed of `tests/regions/demo.zz` as `-O0` ... `-O3` and as a mixed build with `#pragma optimize`; the output must be identical.
+* `tests/opt.py [--table]` - every case at `-O0` / `-O1` / `-O2` / `-O3` must print the same, dead function removal and the `used` marker (`tests/opt/*.zz`), a sweep of `if` bodies across the `JR` limit; `tests/run.py -O1|-O2` and `tests/fuzz.py -O1|-O2` run the normal suites optimised.
 * `tests/bench.py` - cycle table of every math routine (`tools/z80bench`: T-states, min / avg / max, results checked against C).
 * `tests/fuzz.py` - random expression programs (16 bit, and `--w8` for 8 bit) compared with a Python
   model of the width rules. Several thousand expressions pass.

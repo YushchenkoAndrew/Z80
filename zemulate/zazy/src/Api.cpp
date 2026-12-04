@@ -28,7 +28,7 @@ Result run(const std::string& name, const std::string* text, const Options& o) {
   Zazy::CompileOptions c;
   c.stdlib = !o.libDir.empty(); c.libDir = o.libDir;
   c.includeDirs = o.includeDirs; c.defines = o.defines;
-  c.cg.bare = o.bare; c.cg.comments = o.comments; c.cg.handMath = o.handMath; c.cg.dataBase = o.dataBase;
+  c.cg.bare = o.bare; c.cg.comments = o.comments; c.cg.handMath = o.handMath; c.cg.optLevel = o.optLevel; c.cg.dataBase = o.dataBase;
   c.cg.initPath = o.initPath; c.cg.mathPath = o.mathPath; c.cg.floatPath = o.floatPath;
   c.cg.source = o.sourceName.empty() ? std::filesystem::path(name).filename().string() : o.sourceName;
 

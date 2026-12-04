@@ -1,0 +1,26 @@
+#include "inc/print.zh"
+#include "asm/strcmp.z80"
+//> 0
+//> -1
+//> 1
+//> -1
+//> 1
+//> 0
+//> -1
+//> 1
+//> 0
+//> 1
+const uint8_t hi[] = { 0xC0, 0 };
+void main() {
+  ps(strcmp("abc", "abc"));
+  ps(strcmp("abc", "abd"));
+  ps(strcmp("abd", "abc"));
+  ps(strcmp("ab", "abc"));
+  ps(strcmp("abc", "ab"));
+  ps(strcmp("", ""));
+  ps(strcmp("", "a"));
+  ps(strcmp("a", ""));
+  const uint8_t* s = "hello";
+  ps(strcmp(s, s));
+  ps(strcmp(hi, "A"));        // 0xC0 > 'A': the compare is unsigned
+}

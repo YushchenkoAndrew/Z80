@@ -1,0 +1,11 @@
+#include "util.zh"
+struct Point origin;
+uint8_t bump(uint8_t counter) { return counter + 1; }
+void main() {
+  uint8_t counter2 = 3;
+  origin.x = counter2;
+  counter = bump(counter);
+  asm { LD A, ({counter2}) }
+  putc(origin.x);
+  struct Timestamp t; t.hour = 1;
+}

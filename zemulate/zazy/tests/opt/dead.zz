@@ -1,0 +1,17 @@
+// dead function removal (-O1 and up): which labels must survive
+//= keep: @used_leaf @kept @via_ptr @from_asm @isr MAIN
+//= gone: @dead @only_from_dead @static_unused
+void used_leaf() { }
+void only_from_dead() { used_leaf(); }
+void dead() { only_from_dead(); }
+static void static_unused() { }
+used void kept() { }
+void via_ptr() { }
+void from_asm() { }
+interrupt void isr() { }
+void (*tbl)() = via_ptr;
+void main() {
+  used_leaf();
+  tbl();
+  asm("CALL {from_asm}");
+}

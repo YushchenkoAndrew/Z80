@@ -6,6 +6,7 @@ const cp = require('child_process');
 const { Workspace, parseDiagnostics, offsetOf, posOf } = require('./features');
 
 const LANG = 'zazy';
+let semanticLegend;
 const K = vscode.CompletionItemKind;
 const COMPLETION_KIND = {
   function: K.Function, variable: K.Variable, keyword: K.Keyword, type: K.TypeParameter, macro: K.Constant,
@@ -17,8 +18,11 @@ const SYMBOL_KIND = {
   typedef: vscode.SymbolKind.TypeParameter, field: vscode.SymbolKind.Field,
 };
 
+const { checkSyntax } = require('./syntax');
+let syntaxCollection;
 let ws, output, diagCollection, statusItem;
 let asmFileCache = { at: 0, files: [] };
+let zazyFileCache = [];
 
 function cfg() { return vscode.workspace.getConfiguration('zazy'); }
 function folders() { return (vscode.workspace.workspaceFolders || []).map(f => f.uri.fsPath); }
@@ -36,6 +40,12 @@ function compilerExe() {
   for (const n of ['zazy', 'zazy.exe']) {
     const b = path.join(extPath, 'bin', n);
     try { if (fs.statSync(b).isFile()) return b; } catch (e) { /* not bundled */ }
+  }
+  for (const f of folders()) {                          // `make zazy` puts it into build/, a checkout keeps it next to its sources
+    for (const rel of [['build', 'zazy'], ['zazy', 'zazy'], ['zazy', 'build', 'zazy'], ['build', 'zazy.exe']]) {
+      const b = path.join(f, ...rel);
+      try { if (fs.statSync(b).isFile()) return b; } catch (e) { /* not there */ }
+    }
   }
   return c || 'zazy';
 }
@@ -56,18 +66,19 @@ function makeHost(ctx) {
       out.push(path.join(ctx.extensionPath, 'resources'));
       return out;
     },
+    get bundledLib() { return path.join(ctx.extensionPath, 'resources'); },
     get stdlib() { return cfg().get('implicitStdlib') !== false; },
+    zazyFiles: () => zazyFileCache,
     asmFiles: () => {
-      const now = Date.now();
-      if (now - asmFileCache.at < 5000) return asmFileCache.files;
-      asmFileCache = { at: now, files: [] };
-      return asmFileCache.files;               // refreshed asynchronously by refreshAsmFiles()
+      if (Date.now() - asmFileCache.at > 5000) { asmFileCache.at = Date.now(); refreshAsmFiles(); }   // keep serving the old list, refresh in the background
+      return asmFileCache.files;
     },
   };
 }
 
 async function refreshAsmFiles() {
   try {
+    zazyFileCache = (await vscode.workspace.findFiles('**/*.{zz,zh}', '**/{node_modules,.git}/**', 400)).map(u => u.fsPath);
     const uris = await vscode.workspace.findFiles('**/*.{z80,asm}', '**/{node_modules,.git}/**', 400);
     asmFileCache = { at: Date.now(), files: uris.map(u => u.fsPath) };
   } catch (e) { /* ignore */ }
@@ -83,27 +94,34 @@ function activate(context) {
   extPath = context.extensionPath;
   ws = new Workspace(makeHost(context));
   output = vscode.window.createOutputChannel('zazy');
+  semanticLegend = new vscode.SemanticTokensLegend(['macro'], []);
   diagCollection = vscode.languages.createDiagnosticCollection('zazy');
+  syntaxCollection = vscode.languages.createDiagnosticCollection('zazy-syntax');
   statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);
   statusItem.command = 'zazy.compile';
   statusItem.text = '$(play) zazy';
   statusItem.tooltip = 'Compile the current file with zazy';
-  context.subscriptions.push(output, diagCollection, statusItem);
+  context.subscriptions.push(output, diagCollection, syntaxCollection, statusItem);
 
   const sel = [{ language: LANG }];
   const R = vscode.languages;
   const sync = doc => { if (doc.languageId === LANG) ws.setText(docFile(doc), doc.getText()); };
   vscode.workspace.textDocuments.forEach(sync);
+  vscode.workspace.textDocuments.forEach(scheduleSyntax);
   refreshAsmFiles();
 
   context.subscriptions.push(
-    vscode.workspace.onDidChangeTextDocument(e => { sync(e.document); scheduleDiagnostics(e.document, true); }),
-    vscode.workspace.onDidOpenTextDocument(d => { sync(d); scheduleDiagnostics(d, false); }),
+    vscode.workspace.onDidChangeTextDocument(e => { sync(e.document); scheduleSyntax(e.document); scheduleDiagnostics(e.document, true); }),
+    vscode.workspace.onDidOpenTextDocument(d => { sync(d); scheduleSyntax(d); scheduleDiagnostics(d, false); }),
     vscode.workspace.onDidSaveTextDocument(d => { if (/\.(z80|asm)$/i.test(d.fileName)) refreshAsmFiles(); scheduleDiagnostics(d, false); }),
-    vscode.workspace.onDidCloseTextDocument(d => { if (d.languageId === LANG) ws.clearText(docFile(d)); }),
-    vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('zazy')) { ws.cache.clear(); refreshDiagnosticsAll(); } }),
-    vscode.window.onDidChangeActiveTextEditor(ed => updateStatus(ed)),
+    vscode.workspace.onDidCloseTextDocument(d => { if (d.languageId === LANG) { ws.clearText(docFile(d)); syntaxCollection.delete(d.uri); } }),
+    vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('zazy')) { ws.cache.clear(); refreshDiagnosticsAll(); vscode.workspace.textDocuments.forEach(scheduleSyntax); vscode.window.visibleTextEditors.forEach(refreshOptDecorations); } }),
+    vscode.window.onDidChangeActiveTextEditor(ed => { updateStatus(ed); refreshOptDecorations(ed); }),
+    vscode.workspace.onDidChangeTextDocument(e => { const ed = vscode.window.activeTextEditor; if (ed && ed.document === e.document) scheduleOptDecorations(ed); }),
+    vscode.window.onDidChangeVisibleTextEditors(eds => eds.forEach(refreshOptDecorations)),
     vscode.workspace.createFileSystemWatcher('**/*.{z80,asm,zz,zh}').onDidChange(() => { ws.asmCache.clear(); }),
+    vscode.workspace.createFileSystemWatcher('**/*.{z80,asm,zz,zh}').onDidCreate(() => refreshAsmFiles()),
+    vscode.workspace.createFileSystemWatcher('**/*.{z80,asm,zz,zh}').onDidDelete(() => refreshAsmFiles()),
 
     R.registerDefinitionProvider(sel, {
       provideDefinition(doc, pos) {
@@ -117,10 +135,41 @@ function activate(context) {
         const r = doc.getWordRangeAtPosition(pos, /[@._]?[A-Za-z_]\w*/);
         if (!r) return [];
         const name = doc.getText(r);
-        const out = [];
+        const out = ws.zazyDefinitions(name).map(toLoc);                // the C source first (generated .z80 -> .zz)
         const files = new Set([docFile(doc), ...(ws.host.asmFiles() || [])]);
         for (const f of files) for (const l of ws.asmIndex(f)) if (l.name === name) out.push(toLoc(Object.assign({ file: f }, l)));
         return out;
+      },
+    }),
+
+    R.registerDocumentSemanticTokensProvider(sel, {                       // colour the use of a #define like its definition
+      provideDocumentSemanticTokens(doc) {
+        const b = new vscode.SemanticTokensBuilder(semanticLegend);
+        for (const u of ws.macroUses(docFile(doc), doc.getText())) b.push(u.line, u.col, u.len, 0, 0);
+        return b.build();
+      },
+    }, semanticLegend),
+
+    R.registerReferenceProvider(sel, {                                  // Shift+F12
+      provideReferences(doc, pos) {
+        return ws.references(docFile(doc), doc.getText(), doc.offsetAt(pos)).map(toLoc);
+      },
+    }),
+
+    R.registerRenameProvider(sel, {                                     // F2
+      prepareRename(doc, pos) {
+        const text = doc.getText();
+        const sym = ws.symbolAt(docFile(doc), text, doc.offsetAt(pos));
+        if (!sym) throw new Error('Nothing to rename here');
+        if (sym.error) throw new Error(sym.error);
+        return { range: new vscode.Range(doc.positionAt(sym.start), doc.positionAt(sym.end)), placeholder: sym.name };
+      },
+      provideRenameEdits(doc, pos, newName) {
+        const r = ws.rename(docFile(doc), doc.getText(), doc.offsetAt(pos), newName);
+        if (r.error) throw new Error(r.error);
+        const we = new vscode.WorkspaceEdit();
+        for (const e of r.edits) we.replace(vscode.Uri.file(e.file), new vscode.Range(e.line, e.col, e.line, e.col + e.len), newName);
+        return we;
       },
     }),
 
@@ -210,6 +259,11 @@ function activate(context) {
     vscode.commands.registerCommand('zazy.compile', () => compileActive(false)),
     vscode.commands.registerCommand('zazy.compileAndOpen', () => compileActive(true)),
     vscode.commands.registerCommand('zazy.showOutput', () => output.show(true)),
+    vscode.commands.registerCommand('zazy.showStdlib', () => {                  // which zazy.zh does go to definition use?
+      const ed = vscode.window.activeTextEditor;
+      const p = ws.stdlibPath(ed ? docFile(ed.document) : null);
+      vscode.window.showInformationMessage(p ? 'zazy.zh in use: ' + p + (p.startsWith(context.extensionPath) ? '  (the copy bundled with the extension, set "zazy.libPath" to your own zazy/lib)' : '') : 'no zazy.zh found (implicit stdlib is off or no lib folder)');
+    }),
   );
 
   updateStatus(vscode.window.activeTextEditor);
@@ -230,6 +284,8 @@ function compilerArgs(file, extra) {
   if (lib) args.push('--lib', lib);
   for (const d of c.get('includePaths') || []) args.push('-I', expand(d));
   for (const d of c.get('defines') || []) args.push('-D', d);
+  const opt = c.get('optimize');
+  if (opt && opt !== '-O0') args.push(opt);
   const base = c.get('dataBase');
   if (base) args.push('--data-base', base);
   for (const a of c.get('extraArgs') || []) args.push(a);
@@ -244,6 +300,29 @@ function runCompiler(file, extra, cb) {
 }
 
 const timers = new Map();
+
+// ---- built-in syntax check: no compiler needed, runs while typing ----------------------------------------------------
+const syntaxTimers = new Map();
+function scheduleSyntax(doc) {
+  if (doc.languageId !== LANG || doc.uri.scheme !== 'file') return;
+  clearTimeout(syntaxTimers.get(doc.uri.fsPath));
+  syntaxTimers.set(doc.uri.fsPath, setTimeout(() => publishSyntax(doc), 150));
+}
+
+function publishSyntax(doc) {
+  if (!cfg().get('syntaxCheck')) { syntaxCollection.delete(doc.uri); return; }
+  const text = doc.getText();
+  const fromCompiler = new Set((diagCollection.get(doc.uri) || []).map(d => d.range.start.line));      // the compiler already says something on that line
+  const list = checkSyntax(text)
+    .filter(d => !fromCompiler.has(d.line))
+    .map(d => {
+      const x = new vscode.Diagnostic(new vscode.Range(d.line, d.col, d.line, d.col + d.len), d.message, d.severity === 'error' ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning);
+      x.source = 'zazy';
+      return x;
+    });
+  syntaxCollection.set(doc.uri, list);
+}
+
 function scheduleDiagnostics(doc, typing) {
   if (doc.languageId !== LANG || doc.uri.scheme !== 'file') return;
   const mode = cfg().get('diagnostics');                // off | onSave | onType
@@ -254,6 +333,23 @@ function scheduleDiagnostics(doc, typing) {
   timers.set(doc.uri.fsPath, setTimeout(() => lint(doc), typing ? 700 : 50));
 }
 function refreshDiagnosticsAll() { vscode.workspace.textDocuments.forEach(d => scheduleDiagnostics(d, false)); }
+
+
+/** (line, col) of the last non-blank character before (line, col): where a missing ';' would go */
+function endOfPreviousToken(text, line, col) {
+  const lines = text.split('\n');
+  let l = line, c = col - 1;
+  for (;;) {
+    while (c >= 0 && /\s/.test(lines[l][c])) c--;
+    if (c >= 0) break;
+    l--; if (l < 0) return null;
+    c = lines[l].length - 1;
+  }
+  const code = lines[l].slice(0, c + 1);
+  const cm = code.indexOf('//');
+  if (cm >= 0 && !/["']/.test(code.slice(0, cm))) { c = code.slice(0, cm).trimEnd().length - 1; if (c < 0) return endOfPreviousToken(text, l, 0); }
+  return { line: l, col: Math.max(0, c) };
+}
 
 function lint(doc) {
   // the compiler reads from disk, so lint a temp copy placed next to the file when the buffer is dirty
@@ -272,6 +368,10 @@ function lint(doc) {
       const f = tmp && path.resolve(m.file) === path.resolve(tmp) ? file : m.file;
       if (!byFile.has(f)) byFile.set(f, []);
       const text = ws.text(f) || '';
+      if (/^expected ';'/.test(m.message)) {                       // the compiler points at the NEXT token: show it where the ';' belongs
+        const prev = endOfPreviousToken(text, m.line, m.col);
+        if (prev) { m.line = prev.line; m.col = prev.col; }
+      }
       const lineText = text.split('\n')[m.line] || '';
       let end = m.col;
       const wm = /^[\w@]+/.exec(lineText.slice(m.col));
@@ -283,6 +383,7 @@ function lint(doc) {
     diagCollection.clear();
     for (const [f, ds] of byFile) diagCollection.set(vscode.Uri.file(f), ds);
     if (!byFile.has(file)) diagCollection.set(doc.uri, []);
+    publishSyntax(doc);
     setStatus(msgs.some(m => m.severity === 'error') ? 'errors' : 'ok');
   });
 }
@@ -319,6 +420,54 @@ function compileActive(openResult) {
       if (openResult) vscode.workspace.openTextDocument(out).then(d => vscode.window.showTextDocument(d, vscode.ViewColumn.Beside, true));
     });
   });
+}
+
+// ---- `#pragma optimize`: an end-of-line note in comment style (like a git blame annotation) on the pragma
+// lines and on every function / statement that a pragma gives a level. An optional tint is off by default.
+const OPT_COLORS = ['rgba(150,150,150,0.14)', 'rgba(60,160,255,0.13)', 'rgba(60,200,120,0.13)', 'rgba(255,140,40,0.14)'];
+let optDecos = null, optNote = null, optTimer = null;
+function scheduleOptDecorations(ed) { clearTimeout(optTimer); optTimer = setTimeout(() => refreshOptDecorations(ed), 250); }
+
+function optNotes(doc) {
+  const { scopes, functions } = ws.optimizeScopes(docFile(doc), doc.getText());
+  const lv = l => l === null ? 'default' : 'O' + l;                        // short on purpose: the line number is in the hover
+  const notes = new Map();                                                 // line -> {text, tip}
+  const put = (line, text, tip) => { if (!notes.has(line)) notes.set(line, { text: '@optimized: ' + text, tip }); };
+  for (const s of scopes) {
+    if (s.kind === 'region') {
+      put(s.pragmaLine, lv(s.level) + (s.open ? ' until end of file' : ' until off'), '`#pragma optimize ... on`: everything up to the matching `off`' + (s.open ? ' (none: until the end of the file)' : ' (line ' + (s.endLine + 1) + ')') + ' is compiled at ' + lv(s.level));
+      if (!s.open) put(s.endLine, 'end', 'closes the `on` on line ' + (s.pragmaLine + 1));
+    } else if (s.kind === 'statement') {
+      put(s.line, lv(s.level), 'this statement is compiled at ' + lv(s.level) + ' (`#pragma optimize` on line ' + (s.pragmaLine + 1) + ')');
+    }
+  }
+  for (const f of functions)
+    put(f.line, lv(f.level), f.name + '() is compiled at ' + lv(f.level) + (f.via === 'region' ? ' (region that starts on line ' : ' (`#pragma optimize` on line ') + (f.pragmaLine + 1) + ')');
+  return notes;
+}
+
+function refreshOptDecorations(ed) {
+  if (!ed || ed.document.languageId !== LANG) return;
+  if (!optNote) optNote = vscode.window.createTextEditorDecorationType({});
+  if (!optDecos) optDecos = OPT_COLORS.map((c, i) => vscode.window.createTextEditorDecorationType({
+    isWholeLine: true, backgroundColor: c, overviewRulerColor: c.replace(/0\.\d+\)/, '0.8)'), overviewRulerLane: vscode.OverviewRulerLane.Left,
+  }));
+  const notes = [], ranges = [[], [], [], []];
+  if (cfg().get('showOptimizeLevels')) {
+    for (const [line, n] of optNotes(ed.document)) {
+      const end = ed.document.lineAt(line).range.end;
+      notes.push({
+        range: new vscode.Range(end, end), hoverMessage: new vscode.MarkdownString(n.tip),
+        renderOptions: { after: { contentText: '// ' + n.text, color: new vscode.ThemeColor('zazy.optimizeAnnotation'), fontStyle: 'italic', margin: '0 0 0 2.5em' } },
+      });
+    }
+    if (cfg().get('tintOptimizeLevels')) {
+      const { scopes } = ws.optimizeScopes(docFile(ed.document), ed.document.getText());
+      for (const s of scopes) if (s.level !== null) ranges[s.level].push(new vscode.Range(s.pragmaLine, 0, Math.max(s.pragmaLine, s.endLine), 0));
+    }
+  }
+  ed.setDecorations(optNote, notes);
+  optDecos.forEach((d, i) => ed.setDecorations(d, ranges[i]));
 }
 
 function deactivate() {}

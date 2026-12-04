@@ -1,0 +1,184 @@
+#pragma once
+#pragma define STRCMP
+#pragma define STRLEN
+#pragma define MEMCPY
+#pragma define MEMSET
+
+#include "../lib/UTILS.z80"
+
+// --------------------------------------------------------------------------------
+// This library provides a simple filesystem for my Z80 computer.
+// The filesystem imitates the Minix filesystem.
+// But with some limitations in memory and file size
+//  - Each zone is 64 bytes
+//  - the maximum file size is 2KB
+//  - direct contain the index to the zone of 64B
+//  - indirect zone block can point to 32 zones
+//  - the whole inode is 16 bytes
+//  - the whole super-block is 16 bytes
+// --------------------------------------------------------------------------------
+
+#define FS_MAX_FILE   0x0800
+#define FS_ZONE_SIZE  0x0040
+#define FS_MAX_ZONES  0x0020 // 32 zones * 64 bytes = 2KB
+#define FS_MAX_INODES 0x001F // whole inodes blk + supper block is around 512 bytes
+#define FS_MAX_FILENAME (0x10 - sizeof(uint16_t))
+
+#define FS_TYPE_FILE 0x00
+#define FS_TYPE_LINK 0x01
+#define FS_TYPE_DIR  0x02
+#define FS_TYPE_FIFO 0x03
+#define FS_TYPE_CHR  0x04
+
+// file permissions mask
+#define FS_MODE_R    0x20
+#define FS_MODE_W    0x40
+#define FS_MODE_X    0x80
+
+// number of inodes
+// number of zones
+// inode map shows which inodes are used? (1 bit each)
+// zone map shows which zones are used? (1 bit each)
+// first zone with 'file' data
+// just an used space to make the supper block to be 16 bytes, maybe can use it in some point
+struct SuperBlock { uint16_t inodes; uint16_t zones; uint16_t imap; uint16_t zmap; void* firstdatazone; uint16_t _[3]; };
+
+// mode - [7 6 5 - file permission] | [4 3 2 1 0 - file type]
+struct Inode  { uint8_t mode; uint8_t links; uint16_t size; struct DateTime datetime; uint16_t _; uint16_t direct; uint16_t indirect; };
+struct Dirent { uint16_t inode; uint8_t filename[FS_MAX_FILENAME]; };
+struct Span   { uint16_t offset; uint16_t size; };
+
+#define FS_SUPER_BLOCK  ((struct SuperBlock*)0xC000)
+
+void* zone (const uint16_t i) { return (void*)((uint16_t)FS_SUPER_BLOCK->firstdatazone + (i - 1) * FS_ZONE_SIZE); }
+void* inode(const uint16_t i) { return (void*)((uint16_t)FS_SUPER_BLOCK + sizeof(struct SuperBlock) + (i - 1) * sizeof(struct Inode)); }
+
+uint16_t zone_of (const void* ptr) { return ((uint16_t)ptr - (uint16_t)zone(1)) / FS_ZONE_SIZE + 1; }
+uint16_t inode_of(const void* ptr) { return ((uint16_t)ptr - (uint16_t)inode(1)) / sizeof(struct Inode) + 1; }
+
+uint8_t zmap(const uint16_t k) { return (FS_SUPER_BLOCK->zmap & (1 << k)) != 0; }
+uint8_t imap(const uint16_t k) { return (FS_SUPER_BLOCK->imap & (1 << k)) != 0; }
+
+void free_zone (const uint16_t n) { --FS_SUPER_BLOCK->zones;  FS_SUPER_BLOCK->zmap &= ~(1 << n); }
+void free_inode(const uint16_t n) { --FS_SUPER_BLOCK->inodes; FS_SUPER_BLOCK->imap &= ~(1 << n); }
+
+uint16_t alloc_inode() {
+  for (uint16_t i = 1; i < FS_MAX_INODES;) if (imap(i)) ++i; else return ++FS_SUPER_BLOCK->inodes, FS_SUPER_BLOCK->imap |= (1 << i), i;
+  return 0;
+}
+
+uint16_t alloc_zone() {
+  for (uint16_t i = 1; i < FS_MAX_ZONES;) if (zmap(i)) ++i; else return ++FS_SUPER_BLOCK->zones, FS_SUPER_BLOCK->zmap |= (1 << i), i;
+  return 0;
+}
+
+uint16_t bmap_ensure(struct Inode* const ind, const uint16_t i) {
+  if (i > (FS_ZONE_SIZE / sizeof(uint16_t))) return 0;
+  uint16_t* slot = &ind->direct;
+
+  if (i) {
+    if (ind->indirect == 0) ind->indirect = alloc_zone();
+    slot = &((uint16_t*)zone(ind->indirect))[i];
+  }
+
+  if (*slot == 0) *slot = alloc_zone();
+  return *slot;
+}
+
+uint16_t bmap_get(struct Inode* const ind, const uint16_t i) {
+  if (i > (FS_ZONE_SIZE / sizeof(uint16_t))) return 0;
+  if (i == 0) return ind->direct;
+
+  if (ind->indirect == 0) return 0;
+  return ((uint16_t*)zone(ind->indirect))[i];
+}
+
+void truncate(struct Inode* const ind) {
+  if (ind->direct) free_zone(ind->direct);
+  if (ind->indirect) {
+    const uint16_t* zn = (uint16_t*)zone(ind->indirect);
+    for (int16_t i = 0; i < FS_ZONE_SIZE / sizeof(uint16_t); i++) if (zn[i]) free_zone(zn[i]);
+    free_zone(ind->indirect);
+  }
+}
+
+#pragma optimize O3
+uint8_t file_read(struct Inode* const ind, void* const buf, struct Span* const span) {
+  if (span->offset > ind->size) return 0;
+  uint16_t n = umin16(ind->size - span->offset, span->size);
+  if (n == 0) return memset(buf, 0, span->size), 1;
+
+  while (n) {
+    #pragma optimize O3 on
+    const uint16_t i = span->offset / FS_ZONE_SIZE; // which logical zone
+    const uint16_t within = span->offset % FS_ZONE_SIZE; // where inside that zone
+    const uint16_t chunk  = umin16(n, FS_ZONE_SIZE - within); // stay inside this zone
+    #pragma optimize O3 off
+
+    const uint16_t z = bmap_get(ind, i);
+    if (z == 0) memset(buf, 0, chunk);
+    else memcpy(buf, (void*)((uint16_t)zone(z) + within), chunk);
+
+    span->offset += chunk; buf = (void*)((uint16_t)buf + chunk); n -= chunk;
+  } 
+
+  return 1;
+}
+
+#pragma optimize O3
+uint8_t file_write(struct Inode* const ind, void* const buf, struct Span* const span) {
+  if (span->offset > ind->size) return 0;
+  uint16_t n = umin16(FS_MAX_FILE - ind->size, span->size);
+  ind->size = umax16(ind->size, span->offset + span->size);
+
+  while(n) {
+    #pragma optimize O3 on
+    const uint16_t i = span->offset / FS_ZONE_SIZE; // which logical zone
+    const uint16_t within = span->offset % FS_ZONE_SIZE; // where inside that zone
+    const uint16_t chunk  = umin16(n, FS_ZONE_SIZE - within); // stay inside this zone
+    #pragma optimize O3 off
+
+    const uint16_t z = bmap_ensure(ind, i);
+    if (z == 0) return 0;
+
+    memcpy((void*)((uint16_t)zone(z) + within), buf, chunk);
+    span->offset += chunk; buf = (void*)((uint16_t)buf + chunk); n -= chunk;
+  }
+
+  return 1;
+}
+
+#pragma optimize O3
+uint16_t dir_find(struct Inode* const dir, const uint8_t* filename) {
+  if ((dir->mode & FS_TYPE_DIR) == 0 || strlen(filename) > FS_MAX_FILENAME) return 0;
+
+  const uint16_t n = dir->size / sizeof(struct Dirent);
+  struct Dirent entry; struct Span span; span.size = sizeof(struct Dirent);
+
+  for (int16_t i = 0; i < n; i++) {
+    span.offset = i * sizeof(struct Dirent);
+    if (file_read(dir, &entry, &span) == 0) continue;
+    if (strcmp(entry.filename, filename) == 0 && imap(entry.inode)) return entry.inode;
+  }
+
+  return 0;
+}
+
+#pragma optimize O3
+uint8_t dir_add(struct Inode* const dir, struct Inode* const ind, const uint8_t* const filename) {
+  if ((dir->mode & FS_TYPE_DIR) == 0 || strlen(filename) > FS_MAX_FILENAME) return 0;
+  if (dir_find(dir, filename)) return 2;
+
+  const uint16_t n = dir->size / sizeof(struct Dirent);
+  struct Dirent entry; struct Span span; span.size = sizeof(struct Dirent);
+
+  for (int16_t i = 0; i < n; i++) {
+    span.offset = i * sizeof(struct Dirent);
+    if (file_read(dir, (void*)&entry, &span) == 0) continue;
+    if (imap(entry.inode) == 0) return entry.inode = inode_of(ind), memcpy(&entry.filename, filename, strlen(filename)), file_write(dir, &entry, &span);
+  }
+
+  span.offset = n * sizeof(struct Dirent);
+  if (file_read(dir, &entry, &span) == 0) return 0;
+  return entry.inode = inode_of(ind), memcpy(&entry.filename, filename, strlen(filename)), file_write(dir, &entry, &span);
+}

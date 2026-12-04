@@ -8,6 +8,7 @@
  *   exists(path)   -> boolean,
  *   includeDirs    -> string[]            // -I folders
  *   libDirs        -> string[]            // where zazy.zh lives (bundled copy last)
+ *   bundledLib     -> string | undefined  // the copy shipped inside the extension: always tried last
  *   asmFiles()     -> string[]            // every .z80 file of the workspace (labels for go to definition)
  *   listDir(path)  -> string[] | null     // for #include completion
  *   stdlib         -> boolean             // implicit zazy.zh
@@ -50,15 +51,32 @@ class Workspace {
     const tryPaths = [];
     if (!inc.angle) tryPaths.push(path.resolve(path.dirname(from), inc.spec));
     for (const d of this.host.includeDirs || []) tryPaths.push(path.resolve(d, inc.spec));
-    for (const d of this.host.libDirs || []) tryPaths.push(path.resolve(d, inc.spec));
+    for (const d of this.libDirsFor(from)) tryPaths.push(path.resolve(d, inc.spec));
     if (inc.angle) tryPaths.push(path.resolve(path.dirname(from), inc.spec));
     for (const p of tryPaths) if (this.host.exists(p) || this.overrides.has(p)) return p;
     return null;
   }
 
-  stdlibPath() {
+  /** folders that may hold zazy.zh / the stdlib headers for `file`: the configured ones, then `zazy/lib` and `lib` of every parent folder of the file, the bundled copy last */
+  libDirsFor(file) {
+    const bundled = this.host.bundledLib;
+    const out = (this.host.libDirs || []).filter(d => d !== bundled);
+    if (file) {
+      let dir = path.dirname(file);
+      for (let i = 0; i < 8; i++) {
+        out.push(path.join(dir, 'zazy', 'lib'), path.join(dir, 'lib'));
+        const up = path.dirname(dir);
+        if (up === dir) break;
+        dir = up;
+      }
+    }
+    if (bundled) out.push(bundled);
+    return out;
+  }
+
+  stdlibPath(file) {
     if (this.host.stdlib === false) return null;
-    for (const d of this.host.libDirs || []) {
+    for (const d of this.libDirsFor(file)) {
       const p = path.resolve(d, 'zazy.zh');
       if (this.host.exists(p)) return p;
     }
@@ -81,7 +99,7 @@ class Workspace {
     let m;
     const list = [];
     while ((m = quick.exec(text))) list.push({ spec: m[1] !== undefined ? m[1] : m[2], angle: m[1] === undefined });
-    const std = this.stdlibPath();
+    const std = this.stdlibPath(file);
     if (std && std !== file) list.push({ spec: std, angle: false, abs: true });
     for (const inc of list) {
       const p = inc.abs ? inc.spec : this.resolveInclude(file, inc);
@@ -126,7 +144,7 @@ class Workspace {
       for (const inc of ix.includes) { const p = this.resolveInclude(f, inc); if (p) visit(p); }
     };
     visit(file);
-    const std = this.stdlibPath();
+    const std = this.stdlibPath(file);
     if (std) visit(std);
     return out;
   }
@@ -346,6 +364,9 @@ class Workspace {
       if (hit.length) return dedupe(hit.map(f => this.loc(f)));
     }
 
+    // the cursor is on the declaration of a parameter, a local or a struct field: that is the definition (their scope starts after the name)
+    for (const sy of this.declaredHere(ix, off, text)) return [this.loc(Object.assign({ file }, sy))];
+
     // goto label
     for (const s of ix.symbols) if (s.kind === 'label' && s.name === w.word && off >= s.scopeFrom && off <= s.scopeTo) return [this.loc(Object.assign({ file }, s))];
 
@@ -371,6 +392,141 @@ class Workspace {
     return [];
   }
 
+  /** every use of a `#define`d name (outside asm blocks and comments): [{line, col, len}] -- for semantic highlighting */
+  macroUses(file, text) {
+    this.setTextIfDifferent(file, text);
+    const names = new Set(this.globals(file).filter(g => g.kind === 'macro').map(g => g.name));
+    if (!names.size) return [];
+    const ix = this.index(file);
+    const out = [];
+    for (const tok of ix.tokens) if (tok.t === 'id' && names.has(tok.v)) out.push({ line: tok.line, col: tok.col, len: tok.v.length });
+    for (const d of ix.directives || []) {                                   // #if X / #ifdef X / #ifndef X / #elif X / #undef X
+      const m = /^#\s*(?:ifdef|ifndef|if|elif|undef)\b/.exec(d.text);
+      if (!m) continue;
+      const re = /[A-Za-z_]\w*/g;
+      re.lastIndex = m[0].length;
+      let w;
+      while ((w = re.exec(d.text))) if (names.has(w[0]) && w[0] !== 'defined') out.push({ line: d.line, col: d.col + w.index, len: w[0].length });
+    }
+    return out.sort((a, b) => a.line - b.line || a.col - b.col);
+  }
+
+  /** symbols whose declaring name token contains `off`: parameters, locals, struct fields */
+  declaredHere(ix, off, text) {
+    const out = [];
+    const all = [...ix.symbols];
+    for (const k of Object.keys(ix.structs || {})) for (const f of ix.structs[k].fields) if (!all.includes(f)) all.push(f);
+    for (const sy of all) {
+      if (sy.kind === 'function' || sy.kind === 'label' || sy.line === undefined) continue;
+      const o = offsetOf(text, sy.line, sy.col);
+      if (off >= o && off <= o + (sy.len || sy.name.length) && (sy.scopeFrom !== undefined || sy.kind === 'field')) out.push(sy);
+    }
+    return out;
+  }
+
+  /** `.z80` -> zazy: the C function / global behind an asm label (`@add`, `MAIN`, `_counter`, a bound `@RTC_ALARM_EXEC`) */
+  zazyDefinitions(name) {
+    const hits = [];
+    const files = new Set(this.host.zazyFiles ? this.host.zazyFiles() : []);
+    for (const f of files) {
+      if (this.isAsm(f)) continue;
+      const ix = this.index(f);
+      if (!ix) continue;
+      for (const s of ix.symbols) {
+        if (!GLOBAL_KINDS.has(s.kind) || s.global === false) continue;
+        let label = null;
+        if (s.kind === 'function') label = s.label || (s.name === 'main' ? 'MAIN' : s.name === 'setup' ? 'SETUP' : '@' + s.name);
+        else if (s.kind === 'variable') label = '_' + s.name;
+        if (label === name) hits.push(Object.assign({ file: f }, s));
+      }
+    }
+    hits.sort((a, b) => (b.hasBody ? 1 : 0) - (a.hasBody ? 1 : 0));            // definitions before prototypes
+    return dedupe(hits.map(h => this.loc(h)));
+  }
+
+  // ------------------------------------------------------------------------ references / rename
+  /** every .zz / .zh file that can mention a symbol of `file`: the open workspace files, the file's includes, the stdlib */
+  sourceFiles(file) {
+    const set = new Set([...(this.host.zazyFiles ? this.host.zazyFiles() : []), ...this.closure(file)]);
+    return [...set].filter(f => !this.isAsm(f));
+  }
+
+  /** what a rename / find-all-references of the word at `off` would touch: {name, range, targets} or {error} or null */
+  symbolAt(file, text, off) {
+    this.setTextIfDifferent(file, text);
+    const w = Workspace.wordAt(text, off);
+    if (!w || w.label || /^\d/.test(w.word)) return null;
+    if (KEYWORDS.has(w.word) || BUILTIN_TYPES.has(w.word) || QUALIFIERS.has(w.word)) return { error: "'" + w.word + "' is part of the language" };
+    if (text[w.start - 1] === '#' || text[w.start - 1] === '$') return null;
+    const targets = this.definition(file, text, off).filter(d => !this.isAsm(d.file) && d.len);
+    if (!targets.length) return { error: "no zazy definition found for '" + w.word + "' (asm labels cannot be renamed from here)" };
+    return { name: w.word, start: w.start, end: w.end, targets };
+  }
+
+  /** `type name`, `type *name`, `struct S name`: the token at i names something new (a prototype parameter, say) */
+  looksLikeDeclarator(ix, toks, i) {
+    let j = i - 1;
+    while (j >= 0 && toks[j].t === 'op' && toks[j].v === '*') j--;
+    if (j < 0 || toks[j].t !== 'id') return false;
+    const v = toks[j].v;
+    if (BUILTIN_TYPES.has(v) || QUALIFIERS.has(v) || (ix.typedefs && ix.typedefs.has(v))) return true;
+    return j > 0 && toks[j - 1].t === 'id' && (toks[j - 1].v === 'struct' || toks[j - 1].v === 'enum');
+  }
+
+  /** all uses of the symbol under the cursor, the definitions included: [{file, line, col, len}] */
+  references(file, text, off) {
+    const sym = this.symbolAt(file, text, off);
+    if (!sym || sym.error) return [];
+    const keys = new Set(sym.targets.map(t => t.file + ':' + t.line + ':' + t.col));
+    const out = [];
+    const seen = new Set();
+    for (const f of this.sourceFiles(file)) {
+      const t = this.text(f);
+      const ix = t === null ? null : this.index(f);
+      if (!ix) continue;
+      const toks = ix.tokens;
+      const add = (line, col, o) => {
+        const k = f + ':' + line + ':' + col;
+        if (seen.has(k)) return;
+        if (this.definition(f, t, o).some(d => keys.has(d.file + ':' + d.line + ':' + d.col))) { seen.add(k); out.push({ file: f, line, col, len: sym.name.length }); }
+      };
+      for (let i = 0; i < toks.length; i++) {
+        const tok = toks[i];
+        if (tok.t === 'asm') {                                          // `{name}` placeholders inside asm { } blocks
+          const body = t.slice(tok.bodyOff, tok.end);
+          const re = new RegExp('\\{\\s*' + sym.name + '\\s*\\}', 'g');
+          let m;
+          while ((m = re.exec(body))) {
+            const o = tok.bodyOff + m.index + m[0].indexOf(sym.name);
+            const p = posOf(t, o);
+            add(p.line, p.col, o);
+          }
+          continue;
+        }
+        if (tok.t !== 'id' || tok.v !== sym.name) continue;
+        if (!keys.has(f + ':' + tok.line + ':' + tok.col) && this.looksLikeDeclarator(ix, toks, i)) continue;   // `uint8_t counter` in a prototype is a new name, not a use
+        add(tok.line, tok.col, tok.off);
+      }
+    }
+    return out;
+  }
+
+  /** the edits of F2: {edits:[{file,line,col,len}]} or {error} */
+  rename(file, text, off, newName) {
+    const sym = this.symbolAt(file, text, off);
+    if (!sym) return { error: 'nothing to rename here' };
+    if (sym.error) return sym;
+    if (!/^[A-Za-z_]\w*$/.test(newName)) return { error: "'" + newName + "' is not a valid name" };
+    if (KEYWORDS.has(newName) || BUILTIN_TYPES.has(newName) || QUALIFIERS.has(newName)) return { error: "'" + newName + "' is a keyword" };
+    const std = this.stdlibPath(file);
+    const bundled = this.host.bundledLib;
+    for (const t of sym.targets) {
+      if (t.file === std || (bundled && t.file.startsWith(bundled))) return { error: "'" + sym.name + "' is declared in zazy.zh (bound to asm labels), it cannot be renamed here" };
+    }
+    if (newName !== sym.name && this.globals(file).some(g => g.name === newName && g.kind !== 'field')) return { error: "the name '" + newName + "' is already used by a global" };
+    return { edits: this.references(file, text, off) };
+  }
+
   setTextIfDifferent(file, text) { if (text !== undefined && this.text(file) !== text) this.setText(file, text); }
 
   // ------------------------------------------------------------------------ hover
@@ -383,6 +539,20 @@ class Workspace {
     const range = { start: w.start, end: w.end };
 
     if (this.inCommentOrString(text, off) === 'comment') return null;
+
+    // a `#pragma optimize` line: what it applies to
+    const ls = text.lastIndexOf('\n', off - 1) + 1, le = text.indexOf('\n', off) < 0 ? text.length : text.indexOf('\n', off);
+    if (/^\s*#\s*pragma\s+optimize\b/.test(text.slice(ls, le))) {
+      const line = text.slice(0, off).split('\n').length - 1;
+      const sc = ix.optScopes.find(s => s.pragmaLine === line);
+      const lv = l => l === null ? 'the command line level' : '**-O' + l + '**';
+      let md = '**#pragma optimize** - compile code at another optimisation level: `optimize O2` (next function / statement), `optimize O2 on` ... `optimize O2 off` (everything in between); `O0`..`O3`, `default`\n\n';
+      if (!sc) md += 'Nothing to apply to here (or `default` / `off`).';
+      else if (sc.kind === 'function') md += 'Applies to the function `' + sc.name + '` only (lines ' + (sc.line + 1) + '-' + (sc.endLine + 1) + '): ' + lv(sc.level) + '.';
+      else if (sc.kind === 'statement') md += 'Applies to the next statement only (lines ' + (sc.line + 1) + '-' + (sc.endLine + 1) + ', in `' + sc.fn + '`): ' + lv(sc.level) + '.';
+      else md += 'Region up to ' + (sc.open ? 'the end of the file (no `off`)' : 'the `off` on line ' + (sc.endLine + 1)) + ': ' + lv(sc.level) + '; ' + ix.optFunctions.filter(f => f.via === 'region' && f.pragmaLine === sc.pragmaLine).length + ' function(s) in it.';
+      return { range: { start: ls, end: le }, markdown: md };
+    }
 
     const acc = Workspace.accessBefore(text, w.start);
     let sym = null;
@@ -407,8 +577,17 @@ class Workspace {
     return null;
   }
 
+  /** `#pragma optimize` scopes of a file (see indexer.js optimizeScopes) */
+  optimizeScopes(file, text) {
+    this.setTextIfDifferent(file, text);
+    const ix = this.index(file);
+    return ix ? { scopes: ix.optScopes, functions: ix.optFunctions } : { scopes: [], functions: [] };
+  }
+
   describe(file, sym) {
     let md = '```zazy\n' + (sym.detail || sym.name) + '\n```\n';
+    if (sym.optLevel !== undefined && sym.optLevel !== null)
+      md += '\n**Optimisation: -O' + sym.optLevel + '** ' + (sym.optVia === 'region' ? '(`#pragma optimize ... on` region, line ' : '(`#pragma optimize`, line ') + (sym.optLine + 1) + ')\n';
     if (sym.kind === 'function' && sym.label) {
       md += '\nbound to asm label `' + sym.label + '`\n';
       const l = this.allAsmLabels(file).find(x => x.name === sym.label);
@@ -528,7 +707,7 @@ class Workspace {
     const sub = partial.includes('/') ? partial.slice(0, partial.lastIndexOf('/') + 1) : '';
     if (!angle) dirs.push(path.resolve(base, sub));
     for (const d of this.host.includeDirs || []) dirs.push(path.resolve(d, sub));
-    for (const d of this.host.libDirs || []) dirs.push(path.resolve(d, sub));
+    for (const d of this.libDirsFor(file)) dirs.push(path.resolve(d, sub));
     const seen = new Set();
     const items = [];
     for (const d of dirs) {

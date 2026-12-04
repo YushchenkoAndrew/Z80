@@ -2,7 +2,7 @@
   "name": "zazy",
   "displayName": "zazy - Z80 C-like language",
   "description": "Syntax highlighting (with embedded Z80 asm), completion, go to definition, hover, signature help, outline and diagnostics for the zazy compiler.",
-  "version": "0.2.1",
+  "version": "0.3.22",
   "publisher": "mortis",
   "license": "MIT",
   "engines": {
@@ -22,6 +22,13 @@
   "main": "./src/extension.js",
   "activationEvents": [],
   "contributes": {
+    "colors": [
+      {
+        "id": "zazy.optimizeAnnotation",
+        "description": "Colour of the end-of-line `#pragma optimize` notes.",
+        "defaults": { "dark": "editorCodeLens.foreground", "light": "editorCodeLens.foreground", "highContrast": "editorCodeLens.foreground", "highContrastLight": "editorCodeLens.foreground" }
+      }
+    ],
     "languages": [
       {
         "id": "zazy",
@@ -50,6 +57,21 @@
         }
       }
     ],
+    "semanticTokenScopes": [
+      {
+        "language": "zazy",
+        "scopes": {
+          "macro": [
+            "entity.name.function.preprocessor.zazy"
+          ]
+        }
+      }
+    ],
+    "configurationDefaults": {
+      "[zazy]": {
+        "editor.semanticHighlighting.enabled": true
+      }
+    },
     "snippets": [
       {
         "language": "zazy",
@@ -69,6 +91,10 @@
       {
         "command": "zazy.showOutput",
         "title": "zazy: Show compiler output"
+      },
+      {
+        "command": "zazy.showStdlib",
+        "title": "zazy: Show which zazy.zh is in use"
       }
     ],
     "menus": {
@@ -133,6 +159,22 @@
           "default": "",
           "description": "RAM address of global variables (--data-base), e.g. 0x8000."
         },
+        "zazy.showOptimizeLevels": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show which optimisation level code is compiled at where `#pragma optimize` sets it: a short comment-style note (`// @optimized: O2`) at the end of the pragma lines and of each affected function / statement."
+        },
+        "zazy.tintOptimizeLevels": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also tint the background of code compiled at a level set by `#pragma optimize` (grey -O0, blue -O1, green -O2, orange -O3). Needs zazy.showOptimizeLevels."
+        },
+        "zazy.optimize": {
+          "type": "string",
+          "enum": ["-O0", "-O1", "-O2", "-O3"],
+          "default": "-O0",
+          "description": "Optimisation level passed to the compiler. -O1 is the small level: drops unreachable functions (mark one `used` to retain it), cleans up registers / flags / frames, keeps locals in registers and links compact (slow) mul/div routines. -O2 is the same with the fast unrolled mul/div routines. -O3 adds loop inversion, shift runs and tail calls (fastest, memory is not a concern)."
+        },
         "zazy.cwd": {
           "type": "string",
           "default": "",
@@ -158,8 +200,13 @@
             "onSave",
             "onType"
           ],
-          "default": "onSave",
-          "description": "When to run the compiler to report errors and warnings."
+          "default": "onType",
+          "description": "When to run the compiler to report errors and warnings (it also looks for build/zazy and zazy/zazy in the workspace)."
+        },
+        "zazy.syntaxCheck": {
+          "type": "boolean",
+          "default": true,
+          "description": "Underline syntax mistakes while you type, without the compiler: missing ';', unbalanced brackets, unterminated strings / comments / asm blocks."
         }
       }
     }

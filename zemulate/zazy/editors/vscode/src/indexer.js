@@ -7,7 +7,7 @@
  */
 
 const BUILTIN_TYPES = new Set(['void', 'uint8_t', 'int8_t', 'uint16_t', 'int16_t', 'float_16t', 'float_24t', 'char', 'short', 'int']);
-const QUALIFIERS = new Set(['static', 'extern', 'const', 'typedef', 'auto', 'naked', 'interrupt']);
+const QUALIFIERS = new Set(['static', 'extern', 'const', 'typedef', 'auto', 'naked', 'interrupt', 'used']);
 const KEYWORDS = new Set([
   'if', 'else', 'while', 'do', 'for', 'switch', 'case', 'default', 'break', 'continue', 'return', 'goto', 'sizeof',
   'struct', 'enum', 'asm', '__at', ...BUILTIN_TYPES, ...QUALIFIERS,
@@ -18,6 +18,7 @@ const KEYWORDS = new Set([
 function tokenize(text) {
   const directives = [];
   const toks = [];
+  const problems = [];                                   // unterminated comment / string / asm block: {line, col, len, message}
   const n = text.length;
   let i = 0, line = 0, lineStart = 0;
   let atLineStart = true;
@@ -32,8 +33,10 @@ function tokenize(text) {
     // comments
     if (ch === '/' && text[i + 1] === '/') { while (i < n && text[i] !== '\n') i++; continue; }
     if (ch === '/' && text[i + 1] === '*') {
+      const cl = line, cc = i - lineStart;
       i += 2;
       while (i < n && !(text[i] === '*' && text[i + 1] === '/')) { if (text[i] === '\n') { line++; lineStart = i + 1; } i++; }
+      if (i >= n) problems.push({ line: cl, col: cc, len: 2, message: "unterminated comment: '/*' has no matching '*/'" });
       i += 2; continue;
     }
 
@@ -75,6 +78,7 @@ function tokenize(text) {
             if (d === '}') depth--;
             j++;
           }
+          if (depth > 0) problems.push({ line: l, col: c, len: 3, message: "unclosed 'asm {': the closing '}' is missing" });
           const tk = { t: 'asm', v: text.slice(bodyStart, j - 1), off: start, end: j, line: l, col: c, bodyOff: bodyStart };
           toks.push(tk);
           line = bl; lineStart = bls; i = j;
@@ -103,6 +107,7 @@ function tokenize(text) {
     if (ch === '"') {
       i++;
       while (i < n && text[i] !== '"' && text[i] !== '\n') { if (text[i] === '\\') i++; i++; }
+      if (text[i] !== '"') problems.push({ line: l, col: c, len: Math.max(1, Math.min(i, n) - start), message: 'unterminated string: the closing " is missing' });
       i++;
       push('str', text.slice(start, i), start, i, l, c);
       continue;
@@ -110,6 +115,7 @@ function tokenize(text) {
     if (ch === "'") {
       i++;
       while (i < n && text[i] !== "'" && text[i] !== '\n') { if (text[i] === '\\') i++; i++; }
+      if (text[i] !== "'") problems.push({ line: l, col: c, len: Math.max(1, Math.min(i, n) - start), message: "unterminated character constant: the closing ' is missing" });
       i++;
       push('chr', text.slice(start, i), start, i, l, c);
       continue;
@@ -117,7 +123,7 @@ function tokenize(text) {
     i++;
     push('op', ch, start, i, l, c);
   }
-  return { toks, directives };
+  return { toks, directives, problems };
 }
 
 // ------------------------------------------------------------------------------------------- helpers
@@ -419,6 +425,19 @@ function indexSource(text, knownTypedefs = new Set()) {
     return params;
   }
 
+  /** index of the last token of the statement starting at k (a braced block, an if / else chain, a loop, or up to ';') */
+  function stmtEnd(k) {
+    if (k >= N) return N - 1;
+    if (isOp(k, '{')) return matching(k, '{', '}');
+    if ((isId(k, 'if') || isId(k, 'while') || isId(k, 'for') || isId(k, 'switch')) && isOp(k + 1, '(')) {
+      const e = stmtEnd(matching(k + 1, '(', ')') + 1);
+      if (isId(k, 'if') && isId(e + 1, 'else')) return stmtEnd(e + 2);
+      return e;
+    }
+    while (k < N - 1 && !isOp(k, ';')) { if (isOp(k, '(') || isOp(k, '[') || isOp(k, '{')) k = matching(k, toks[k].v, { '(': ')', '[': ']', '{': '}' }[toks[k].v]); k++; }
+    return k;
+  }
+
   /** statements of a function body: look for local declarations */
   function body(open, close, fnName) {
     const blocks = [];                                         // stack of {locals}
@@ -440,6 +459,15 @@ function indexSource(text, knownTypedefs = new Set()) {
         const e = declaration(k + 2, ctx);
         k = k + 2 < fc && e > 0 ? Math.min(e, fc + 1) : k + 1;
         k = k <= fc ? fc + 1 : k;
+        stmtStart = true;
+        continue;
+      }
+      if (isId(k, 'if') && isOp(k + 1, '(') && isTypeStart(k + 2)) {   // if (const uint16_t x = f()) ...  x lives in the if and its else
+        const fc = matching(k + 1, '(', ')');
+        const end = stmtEnd(k);
+        const ctx = { global: false, to: toks[Math.min(end, N - 1)].end, locals: [] };
+        declaration(k + 2, ctx);
+        k = fc + 1;
         stmtStart = true;
         continue;
       }
@@ -471,7 +499,57 @@ function indexSource(text, knownTypedefs = new Set()) {
     i++;
   }
 
-  return { symbols, includes, structs, aliases, typedefs, tokens: toks, lineCount: lines.length };
+  const opt = optimizeScopes();
+  return { symbols, includes, structs, aliases, typedefs, tokens: toks, directives, lineCount: lines.length, optScopes: opt.scopes, optFunctions: opt.functions };
+
+  /**
+   * `#pragma optimize O2` in front of a function (or, inside a body, in front of a statement) is for that one function / statement,
+   * `optimize O2 on` ... `optimize O2 off` for everything in between (the older `N`, `push N`, `pop` spelling is understood too). Same rules as the compiler (src/Parser/Parser.h).
+   * scopes: {kind: 'function' | 'statement' | 'region', level, pragmaLine, line, endLine, from, to, name?}
+   * functions: every function with a body that has a level of its own: {name, level, via: 'pragma' | 'region', pragmaLine, line}
+   */
+  function optimizeScopes() {
+    const scopes = [], functions = [];
+    const fns = symbols.filter(s => s.kind === 'function' && s.hasBody).sort((a, b) => a.bodyFrom - b.bodyFrom);
+    const dirs = directives.filter(d => /^#\s*pragma\s+optimize\b/.test(d.text)).sort((a, b) => a.off - b.off);
+    const stack = [];
+    const levelOf = w => w === 'default' ? null : /^O?[0-3]$/.test(w || '') ? +w.slice(-1) : undefined;   // undefined = not a level
+    for (const d of dirs) {
+      const w = d.text.replace(/^#\s*pragma\s+optimize\s*/, '').trim().split(/\s+/);
+      const lv0 = levelOf(w[0]);
+      if (w[0] === 'push' && levelOf(w[1]) !== undefined || lv0 !== undefined && w[1] === 'on' && w.length === 2) {     // `optimize O2 on` (or the old `push 2`)
+        stack.push({ level: w[0] === 'push' ? levelOf(w[1]) : lv0, line: d.line, off: d.off });
+      } else if (w[0] === 'pop' || lv0 !== undefined && w[1] === 'off' && w.length === 2) {                            // `optimize O2 off` (or the old `pop`)
+        const r = stack.pop();
+        if (r) scopes.push({ kind: 'region', level: r.level, pragmaLine: r.line, line: r.line, endLine: d.line, from: r.off, to: d.off });
+      } else if (lv0 !== undefined && lv0 !== null && w.length === 1) {                                                  // `optimize O2`: the next function / statement
+        let ti = toks.findIndex(t => t.off > d.off);
+        if (ti < 0 || isOp(ti, '}')) continue;
+        const t = toks[ti];
+        const inFn = fns.find(f => f.bodyFrom <= t.off && t.off < f.bodyTo);
+        if (inFn) {
+          const e = Math.min(stmtEnd(ti), N - 1);
+          scopes.push({ kind: 'statement', level: lv0, pragmaLine: d.line, line: t.line, endLine: toks[e].line, from: t.off, to: toks[e].end, fn: inFn.name });
+        } else {
+          const f = fns.find(x => x.declTok > d.line);
+          if (f) scopes.push({ kind: 'function', level: lv0, pragmaLine: d.line, line: f.declTok, endLine: f.endLine, from: d.off, to: f.bodyTo, name: f.name });
+        }
+      }
+    }
+    for (const r of stack) scopes.push({ kind: 'region', level: r.level, pragmaLine: r.line, line: r.line, endLine: lines.length - 1, from: r.off, to: text.length, open: true });
+    scopes.sort((a, b) => a.from - b.from);
+    for (const f of fns) {
+      const own = scopes.find(s => s.kind === 'function' && s.name === f.name && s.line === f.declTok);
+      const inner = scopes.filter(s => s.kind === 'region' && s.level !== null && s.from < f.bodyFrom && f.bodyFrom < s.to).pop();
+      const hit = own || inner;
+      if (hit) {
+        const rec = { name: f.name, level: hit.level, via: own ? 'pragma' : 'region', pragmaLine: hit.pragmaLine, line: f.declTok, endLine: f.endLine };
+        functions.push(rec);
+        f.optLevel = rec.level; f.optVia = rec.via; f.optLine = rec.pragmaLine;
+      }
+    }
+    return { scopes, functions };
+  }
 }
 
 // ------------------------------------------------------------------------------------------- asm files

@@ -1,0 +1,92 @@
+#include "inc/print.zh"
+//> 3148
+//> 64344
+//> -142
+//> 144
+//> 255
+//> 3148
+//> 64344
+//> -142
+//> 144
+//> 255
+//> 3148
+//> 64344
+//> -142
+//> 144
+//> 255
+//> 3148
+//> 64344
+//> -142
+//> 144
+//> 255
+//> 3148
+//> 64344
+//> -142
+//> 144
+//> 255
+//> 11678
+// #pragma optimize On applies to the next function (or statement) only; `optimize On on` ... `optimize On off` to everything in
+// between.
+// Every function below does the same work at another level, the results must be identical.
+
+#pragma optimize O0
+uint16_t f0(uint16_t a, uint16_t b) { return a / b + a % b + a * 3; }
+#pragma optimize O0 on
+int16_t  s0(int16_t a, int16_t b) { return a / b; }
+uint8_t  m0(uint8_t a, uint8_t b) { return a * b; }
+#pragma optimize O0 off
+
+#pragma optimize O1
+uint16_t f1(uint16_t a, uint16_t b) { return a / b + a % b + a * 3; }
+#pragma optimize O1 on
+int16_t  s1(int16_t a, int16_t b) { return a / b; }
+uint8_t  m1(uint8_t a, uint8_t b) { return a * b; }
+#pragma optimize O1 off
+
+#pragma optimize O2
+uint16_t f2(uint16_t a, uint16_t b) { return a / b + a % b + a * 3; }
+#pragma optimize O2 on
+int16_t  s2(int16_t a, int16_t b) { return a / b; }
+uint8_t  m2(uint8_t a, uint8_t b) { return a * b; }
+#pragma optimize O2 off
+
+#pragma optimize O3
+uint16_t f3(uint16_t a, uint16_t b) { return a / b + a % b + a * 3; }
+#pragma optimize O3 on
+int16_t  s3(int16_t a, int16_t b) { return a / b; }
+uint8_t  m3(uint8_t a, uint8_t b) { return a * b; }
+#pragma optimize O3 off
+
+// nested: a single pragma inside a region wins for one function, then the region level is back
+#pragma optimize O1 on
+#pragma optimize O3
+uint16_t fn(uint16_t a, uint16_t b) { return a / b + a % b + a * 3; }
+int16_t  sn(int16_t a, int16_t b) { return a / b; }
+uint8_t  mn(uint8_t a, uint8_t b) { return a * b; }
+#pragma optimize O1 off
+
+// a pragma in front of a statement (also a declaration, a block or a loop) is for that statement only
+uint16_t mix(uint16_t a, uint8_t b) {
+  uint16_t r = 0;
+  #pragma optimize O1
+  r += a / 10;
+#pragma optimize O3 on
+  r += a % 7;
+  r += a * b;
+  #pragma optimize O3 off
+  #pragma optimize O0
+  { uint8_t i; for (i = 0; i < b; i++) r += i; }
+  #pragma optimize O2
+  uint16_t q = a / 3;
+  r += q;
+  return r;
+}
+
+void main() {
+  pu(f0(1000, 7));  pu(f0(65000, 300));  ps(s0(-1000, 7));  pu(m0(20, 20));  pu(m0(17, 15));
+  pu(f1(1000, 7));  pu(f1(65000, 300));  ps(s1(-1000, 7));  pu(m1(20, 20));  pu(m1(17, 15));
+  pu(f2(1000, 7));  pu(f2(65000, 300));  ps(s2(-1000, 7));  pu(m2(20, 20));  pu(m2(17, 15));
+  pu(f3(1000, 7));  pu(f3(65000, 300));  ps(s3(-1000, 7));  pu(m3(20, 20));  pu(m3(17, 15));
+  pu(fn(1000, 7));  pu(fn(65000, 300));  ps(sn(-1000, 7));  pu(mn(20, 20));  pu(mn(17, 15));
+  pu(mix(1234, 9));
+}

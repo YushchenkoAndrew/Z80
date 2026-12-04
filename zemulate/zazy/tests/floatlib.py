@@ -678,6 +678,12 @@ def main():
         bad += runint("@MATH_MAXU16", pv, lambda v, rr: rr[4] == max(v[3], v[2]), "maxu16")
         bad += runint("@MATH_MINS16", pv, lambda v, rr: rr[4] == (min(s16(v[3]), s16(v[2])) & 0xFFFF), "mins16")
         bad += runint("@MATH_MAXS16", pv, lambda v, rr: rr[4] == (max(s16(v[3]), s16(v[2])) & 0xFFFF), "maxs16")
+        def s8(v): return v - 256 if v > 127 else v
+        v8 = [(a, 0, b, 0) for a in range(256) for b in range(256)]                  # A = a, E = b: every pair
+        bad += runint("@MATH_MINU8", v8, lambda v, rr: rr[0] == min(v[0], v[2]), "minu8")
+        bad += runint("@MATH_MAXU8", v8, lambda v, rr: rr[0] == max(v[0], v[2]), "maxu8")
+        bad += runint("@MATH_MINS8", v8, lambda v, rr: rr[0] == (min(s8(v[0]), s8(v[2])) & 255), "mins8")
+        bad += runint("@MATH_MAXS8", v8, lambda v, rr: rr[0] == (max(s8(v[0]), s8(v[2])) & 255), "maxs8")
         bad += runint("@MATH_MUL32", [(0, b, a, 0) for a, b in pr], lambda v, rr: (rr[3] << 16 | rr[4]) == v[2] * v[1], "mul32")
         dv = [(a, b) for a, b in pr if b] + [(a, b) for a in (0, 1, 0x7FFF, 0x8000, 0xFFFF, 12345) for b in (1, 2, 3, 0x7FFF, 0x8000, 0x8001, 0xFFFF)] + [(a, 0) for a in (0, 5, 0xFFFF)]
         dv += [(r.getrandbits(16), r.getrandbits(r.randint(1, 16)) or 1) for _ in range(n)]
@@ -694,7 +700,7 @@ def main():
         bad += runint("@MATH_SDIVMOD16", [(0, b, a, 0) for a, b in dv], sdivchk, "sdivmod16")
         bad += runint("@MATH_DIVMOD10", [(0, 0, 0, v) for v in allv], lambda v, rr: rr[4] == v[3] // 10 and rr[0] == v[3] % 10, "divmod10")
         bad += runint("@MATH_SQRT16", [(0, 0, 0, v) for v in allv], lambda v, rr: rr[0] == math.isqrt(v[3]) and rr[4] == v[3] - math.isqrt(v[3]) ** 2, "sqrt16")
-        gv = [(a, b) for a, b in pr] + [(r.randint(1, 300), r.randint(1, 300)) for _ in range(n)] + [(r.getrandbits(16) | 1, (r.getrandbits(12) + 1) * 16) for _ in range(500)]
+        gv = [(a, b) for a, b in pr] + [(r.randint(1, 300), r.randint(1, 300)) for _ in range(n)] + [(r.getrandbits(16) | 1, (r.getrandbits(12) % 4095 + 1) * 16) for _ in range(500)]
         bad += runint("@MATH_GCD", [(0, 0, b, a) for a, b in gv], lambda v, rr: rr[4] == math.gcd(v[3], v[2]), "gcd")
 
     print("ALL OK" if not bad else "%d FAILURES" % bad)

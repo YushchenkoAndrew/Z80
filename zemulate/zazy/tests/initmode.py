@@ -77,7 +77,7 @@ def main():
         nonlocal bad; bad += 1; print("  FAIL", msg)
     # the hooks INIT.z80 expects from the program's side and does not define itself (a real program includes RTC.z80 instead)
     open(os.path.join(hello, "app.z80"), "w").write(
-        'INCLUDE "../../lib/DEFS.z80"\nALLOWED_INTERUPTS EQU IM_RTC\nINCLUDE "../../lib/HEX.z80"\n'
+        'INCLUDE "../../lib/DEFS.z80"\nALLOWED_INTERRUPTS EQU IM_RTC\nINCLUDE "../../lib/HEX.z80"\n'
         'INCLUDE "../../src/lib/Utils.z80"\nINCLUDE "../../src/lib/String.z80"\nINCLUDE "../../src/lib/Adapter.z80"\n'
         '@RTC_ALARM_EXEC:\n_RTC_INIT:\n  RET\n')
     progs = {
@@ -167,7 +167,7 @@ def jr_check(top, hello, asm):
             out.append(l)
         open(f, "w").write("\n".join(out))
     open(os.path.join(hello, "jr.z80"), "w").write(
-        'INCLUDE "../../lib/DEFS.z80"\nALLOWED_INTERUPTS EQU IM_RTC | IM_KEYBOARD\nINCLUDE "../../lib/INIT.z80"\nINCLUDE "../../lib/HEX.z80"\n'
+        'INCLUDE "../../lib/DEFS.z80"\nALLOWED_INTERRUPTS EQU IM_RTC | IM_KEYBOARD\nINCLUDE "../../lib/INIT.z80"\nINCLUDE "../../lib/HEX.z80"\n'
         'INCLUDE "../../lib/KEYBOARD.z80"\nINCLUDE "../../lib/RTC.z80"\nINCLUDE "../../src/lib/Utils.z80"\nINCLUDE "../../src/lib/String.z80"\n'
         'INCLUDE "../../src/lib/Adapter.z80"\nINCLUDE "../../src/lib/Math.z80"\nMAIN:\n  RET\nSETUP:\n  RET\n')
     r = sh([asm, "jr.z80", "jr.bin", "jr.sym"], hello)

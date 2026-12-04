@@ -12,11 +12,20 @@ static void usage() {
     "  --init PATH        INCLUDE path of your INIT.z80 (default \"lib/INIT.z80\")\n"
     "  --data-base ADDR   RAM address of the global variables (default 0x8000)\n"
     "  --no-comments      do not annotate the asm\n"
+    "  -O0 | -O1 | -O2 | -O3  optimisation level (default -O0: code exactly as written)\n"
+    "                       -O1  drops functions nothing can reach (mark one `used` to retain it), liveness based clean-up of\n"
+    "                            registers / flags / frame slots (unused frames vanish), cheaper expressions, jump threading,\n"
+    "                            compact loop mul/div runtime routines: the SMALL level\n"
+    "                       -O2  the -O1 optimiser with the unrolled (fast, large) mul/div routines\n"
+    "                       -O3  -O2 plus loop inversion, shift runs as RRCA / RLCA + AND, tail calls: the FASTEST level,\n"
+    "                            memory is not a concern\n"
     "  --math PATH        INCLUDE path of Math.z80 (default src/lib/Math.z80)\n"
     "  --float-lib PATH   INCLUDE path of MATH.z80 (float_16t / float_24t and integer routines; default lib/MATH.z80)\n"
     "  --hand-math        call @MUL16x8 / @DIV8 / @DIV16x8 of Math.z80 where they are exact (the built in routines are faster)\n"
     "  --no-stdlib        do not read zazy.zh (bindings of the hand written routines)\n"
-    "  --lib DIR          folder of zazy.zh (default: $ZAZY_LIB, <exe>/lib, <exe>/../lib, ./lib)\n"
+    "  --lib DIR          folder of zazy.zh (default: $ZAZY_LIB, <exe>/lib, <exe>/../lib, ./lib). When given, the INCLUDEs of\n"
+    "                     DIR/MATH.z80 (and DIR/INIT.z80, DIR/Math.z80 if they exist) are written relative to the output file,\n"
+    "                     unless --init / --float-lib / --math say otherwise\n"
     "  -I DIR             #include search folder\n"
     "  -D NAME[=VALUE]    define a macro\n"
     "  --tokens | --ast   dump tokens / typed tree\n"
@@ -42,7 +51,7 @@ static std::string findLib(const char* argv0, const std::string& given) {
 int main(int argc, char** argv) {
   CompileOptions o;
   std::string input, output, libDir;
-  bool repl = false, lib = true;
+  bool repl = false, lib = true, setInit = false, setMath = false, setFloat = false;
 
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
@@ -53,12 +62,14 @@ int main(int argc, char** argv) {
     if (a == "-h" || a == "--help") { usage(); return 0; }
     else if (a == "-o") output = need("-o");
     else if (a == "--bare") o.cg.bare = true;
-    else if (a == "--init") o.cg.initPath = need("--init");
-    else if (a == "--math") o.cg.mathPath = need("--math");
-    else if (a == "--float-lib") o.cg.floatPath = need("--float-lib");
+    else if (a == "--init") { o.cg.initPath = need("--init"); setInit = true; }
+    else if (a == "--math") { o.cg.mathPath = need("--math"); setMath = true; }
+    else if (a == "--float-lib") { o.cg.floatPath = need("--float-lib"); setFloat = true; }
     else if (a == "--hand-math") o.cg.handMath = true;
     else if (a == "--data-base") o.cg.dataBase = (uint32_t)strtoul(need("--data-base").c_str(), nullptr, 0);
     else if (a == "--no-comments") o.cg.comments = false;
+    else if (a == "-O0" || a == "-O1" || a == "-O2" || a == "-O3") o.cg.optLevel = a[2] - '0';
+    else if (a == "-O") o.cg.optLevel = 1;
     else if (a == "--no-stdlib") lib = false;
     else if (a == "--lib") libDir = need("--lib");
     else if (a == "--tokens") o.dumpTokens = true;
@@ -73,6 +84,27 @@ int main(int argc, char** argv) {
     }
     else if (!a.empty() && a[0] == '-' && a != "-") { fprintf(stderr, "zazy: unknown option %s\n", a.c_str()); usage(); return 2; }
     else input = a;
+  }
+
+  // `--lib DIR` also says where the library files are: the INCLUDEs written into the output point there unless
+  // --init / --float-lib / --math name them. MATH.z80 always (it ships with zazy), INIT.z80 and Math.z80 when DIR has them.
+  // The assembler looks an INCLUDE up from the folder of the .z80 that holds it, so a relative DIR is written relative
+  // to the output file: --lib zazy/lib with assets/zazy/main.zz gives "../../zazy/lib/MATH.z80". An absolute DIR stays absolute.
+  if (!libDir.empty()) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    std::string shown = libDir;
+    if (!fs::path(libDir).is_absolute() && !input.empty() && output != "-") {
+      fs::path outFile = output.empty() ? fs::path(input).replace_extension(".z80") : fs::path(output);
+      fs::path outDir = fs::weakly_canonical(outFile.parent_path().empty() ? fs::path(".") : outFile.parent_path(), ec);
+      fs::path rel = ec ? fs::path() : fs::relative(fs::weakly_canonical(libDir, ec), outDir, ec);
+      if (!ec && !rel.empty()) shown = rel.generic_string();
+    }
+    auto in = [&](const char* name) { return (fs::path(shown) / name).generic_string(); };
+    auto onDisk = [&](const char* name) { return fs::exists(fs::path(libDir) / name, ec); };
+    if (!setFloat) o.cg.floatPath = in("MATH.z80");
+    if (!setInit && onDisk("INIT.z80")) o.cg.initPath = in("INIT.z80");
+    if (!setMath && onDisk("Math.z80")) o.cg.mathPath = in("Math.z80");
   }
 
   o.stdlib = lib;

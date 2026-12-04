@@ -22,7 +22,7 @@ class Parser {
 
   struct Spec {
     Type* type = nullptr;
-    bool isStatic = false, isExtern = false, isTypedef = false, isNaked = false, isInterrupt = false, isConst = false;
+    bool isStatic = false, isExtern = false, isTypedef = false, isNaked = false, isInterrupt = false, isUsedMark = false, isConst = false;
     bool defined = false;           // a struct / enum body was parsed as part of the spec
     stmt_t node;                    // Decl::Struct / Decl::Enum for the printer
   };
@@ -113,7 +113,7 @@ private:
   }
   bool isDeclStart() const {
     TokenT t = cur()->token;
-    return isTypeStart() || t == W_STATIC || t == W_EXTERN || t == W_TYPEDEF || t == W_NAKED || t == W_INTERRUPT || t == W_AUTO;
+    return isTypeStart() || t == W_STATIC || t == W_EXTERN || t == W_TYPEDEF || t == W_NAKED || t == W_INTERRUPT || t == W_USED || t == W_AUTO;
   }
 
   // storage class + qualifiers + base type
@@ -127,6 +127,7 @@ private:
       else if (t == W_TYPEDEF) { s.isTypedef = true; advance(); }
       else if (t == W_NAKED) { s.isNaked = true; advance(); }
       else if (t == W_INTERRUPT) { s.isInterrupt = true; advance(); }
+      else if (t == W_USED) { s.isUsedMark = true; advance(); }
       else if (t == W_AUTO) { advance(); }
       else if (t == W_CONST) { s.isConst = true; advance(); }
       else break;
@@ -335,9 +336,37 @@ private:
   // -------------------------------------------------------------------------- declarations
   void top(std::vector<stmt_t>& out) {
     if (match(SEMICOLON)) return;
+    if (check(IDENTIFIER) && cur()->lexeme.compare(0, 9, "__zz_opt_") == 0) { optPragma(); return; }
     if (check(ASM_BLOCK)) { out.push_back(asmBlock()); return; }
     if (check(W_ASM)) { out.push_back(asmString()); return; }
     declaration(out, true);
+  }
+
+  // `#pragma optimize ...` arrives as `__zz_opt_set_3;` `__zz_opt_default;` `__zz_opt_push_1;` `__zz_opt_pop;`
+  //   `optimize N`            the next function with a body only (then back to the level in effect before)
+  //   `optimize ON on` ... `off`    every function in between
+  int curOpt = -1, pendingOpt = -1, bodyBase = -1;
+  std::vector<int> optStack;
+  // the markers in front of a statement; returns the level that statement is compiled at (-1 = the one of the function)
+  void stmtPragmas() { while (check(IDENTIFIER) && cur()->lexeme.compare(0, 9, "__zz_opt_") == 0) optPragma(); }
+  int takeStmtOpt() {
+    int l = pendingOpt >= 0 ? pendingOpt : (curOpt != bodyBase ? curOpt : -1);
+    pendingOpt = -1;
+    return l;
+  }
+  void optPragma() {
+    token_t t = cur();
+    std::string w = t->lexeme.substr(9);
+    advance();
+    match(SEMICOLON);
+    auto lv = [](const std::string& s) { return s == "default" ? -1 : s[0] - '0'; };
+    if (w.compare(0, 4, "set_") == 0) pendingOpt = lv(w.substr(4));
+    else if (w == "default") pendingOpt = -1;
+    else if (w.compare(0, 5, "push_") == 0) { optStack.push_back(curOpt); curOpt = lv(w.substr(5)); }
+    else if (w == "pop") {
+      if (optStack.empty()) fail(t, "#pragma optimize pop without a matching push");
+      curOpt = optStack.back(); optStack.pop_back();
+    }
   }
 
   void declaration(std::vector<stmt_t>& out, bool global) {
@@ -493,6 +522,7 @@ private:
     f->isExtern = s.isExtern;
     f->isNaked = s.isNaked;
     f->isInterrupt = s.isInterrupt;
+    f->isUsedMark = s.isUsedMark;
 
     if (check(W_ASM)) {
       bindingClause(f.get());
@@ -508,7 +538,12 @@ private:
         if (p.name.empty()) fail(p.tok, "parameter name omitted in function definition");
         if (enumConsts.count(p.name)) fail(p.tok, "'" + p.name + "' is an enumerator");
       }
-      f->body = block();
+      f->optLevel = pendingOpt >= 0 ? pendingOpt : curOpt;
+      pendingOpt = -1;
+      int savedBase = bodyBase;
+      bodyBase = curOpt;                         // a `push` inside the body (curOpt moves away from this) tags its statements
+      try { f->body = block(); } catch (...) { bodyBase = savedBase; throw; }
+      bodyBase = savedBase;
     } else {
       expect(SEMICOLON, "';' or function body");
     }
@@ -560,11 +595,24 @@ private:
 
   // a single statement, local declarations may add several
   void statement(std::vector<stmt_t>& out) {
-    if (isDeclStart()) { declaration(out, false); return; }
-    out.push_back(single());
+    stmtPragmas();
+    if (check(RIGHT_CURLY_BRACE)) { pendingOpt = -1; return; }          // a pragma at the end of a block has nothing to apply to
+    int lv = takeStmtOpt();
+    size_t first = out.size();
+    if (isDeclStart()) declaration(out, false);
+    else out.push_back(single());
+    if (lv >= 0) for (size_t i = first; i < out.size(); i++) out[i]->optLevel = lv;
   }
 
   stmt_t single() {
+    stmtPragmas();
+    int lv = takeStmtOpt();
+    stmt_t s = singleStmt();
+    if (lv >= 0) s->optLevel = lv;
+    return s;
+  }
+
+  stmt_t singleStmt() {
     token_t t = cur();
     switch (t->token) {
       case SEMICOLON: { advance(); auto b = std::make_shared<Stmt::Block>(); b->tok = t; return b; }
@@ -575,6 +623,23 @@ private:
         advance();
         auto n = std::make_shared<Stmt::If>(); n->tok = t;
         expect(LEFT_BRACE, "'(' after if");
+        if (isDeclStart()) {                       // if (const uint16_t x = f()) ...   x lives in the if and its else
+          auto scope = std::make_shared<Stmt::Block>(); scope->tok = t;
+          Spec sp = spec();
+          std::string name; token_t nameTok = cur();
+          Type* ty = declarator(sp.type, name, nameTok, nullptr, false);
+          if (sp.isTypedef || sp.isStatic || sp.isExtern || ty->isFunc() || !check(ASSIGN))
+            fail(nameTok, "a declaration in a condition must be a plain variable with an initializer");
+          if (sp.node) scope->body.push_back(sp.node);
+          variable(scope->body, sp, name, nameTok, ty, false);
+          expect(RIGHT_BRACE, "')'");
+          auto var = std::make_shared<Expr::Var>(name); var->tok = nameTok;
+          n->cond = var;
+          n->then = body();
+          if (match(W_ELSE)) n->els = body();
+          scope->body.push_back(n);
+          return scope;
+        }
         n->cond = expression();
         expect(RIGHT_BRACE, "')'");
         n->then = body();

@@ -1,0 +1,157 @@
+IFNDEF UTILS_H
+DEFINE UTILS_H
+
+;; @STRCMP in the user's style: goes into src/lib/String.z80 (next to @STR_PRINT)
+;;
+;; Example:
+;;  LD HL, .STR_A ; Load ptr to the first string
+;;  LD DE, .STR_B ; Load ptr to the second string
+;;  CALL @STRCMP  ; Compare them
+;;
+;; proc STRCMP(reg HL, reg DE) -> reg A;
+;;   reg A  -- result: 0 = equal, 1 = first string is greater, 0xFF (-1) = first string is smaller
+;;   reg BC -- destroyed (reg B)
+;;   reg DE -- destroyed (points to the char where the compare stopped)
+;;   reg HL -- destroyed (points to the char where the compare stopped)
+;;   reg F  -- Z set when equal
+IFDEF STRCMP
+@STRCMP:
+  LD A, (DE)  ; Get curr char of the second string
+  LD B, A     ; Keep it in reg B
+  LD A, (HL)  ; Get curr char of the first string
+  CP B        ; Compare first - second, carry = first is smaller (unsigned)
+  JR NZ, @STRCMP_diff-$ ; Chars differ: the result is known
+  OR A        ; Equal chars, is it the terminator? (sets flag Z)
+  RET Z       ; Both strings ended together: equal, reg A = 0
+  INC HL      ; Go to the next char of the first string
+  INC DE      ; Go to the next char of the second string
+  JR @STRCMP-$ ; Compare the next pair
+
+@STRCMP_diff:
+  LD A, 1     ; Assume first > second (LD does not touch the flags)
+  RET NC      ; No carry: first > second, return 1
+  LD A, 0xFF  ; Carry: first < second, return -1
+  RET
+ENDIF
+
+;; @STRLEN in the user's style: goes into src/lib/String.z80 (next to @STRCMP)
+;;
+;; Example:
+;;  LD HL, .STR_A ; Load ptr to the string
+;;  CALL @STRLEN  ; Count its chars, reg HL = length
+;;
+;; proc STRLEN(reg HL) -> reg HL;
+;;   reg HL -- result: number of chars before the 0 terminator (the 0 itself is not counted), 0 .. 65535
+;;   reg BC -- destroyed (set to 0, then counted down by CPIR)
+;;   reg DE -- destroyed (start of the string, used for the subtraction)
+;;   reg A  -- destroyed (0)
+;;   reg F  -- destroyed
+;;   A string without a 0 inside 64 KB is not detected
+IFDEF STRLEN
+@STRLEN:
+  LD D, H     ; Keep the start of the string in DE
+  LD E, L     ; (low byte)
+  XOR A       ; Reg A = 0, the byte CPIR looks for (also clears carry)
+  LD B, A     ; Reg BC = 0 means scan up to 65536 bytes
+  LD C, A     ; (low byte)
+  CPIR        ; Compare A with (HL), HL++, BC-- until a match, HL = address after the 0
+  DEC HL      ; Reg HL = address of the 0 itself
+  OR A        ; Clear carry, SBC adds it
+  SBC HL, DE  ; Reg HL = address of the 0 - start = length
+  RET
+ENDIF
+
+;;
+;; Example:
+;;  LD HL, 0x8100 ; Destination
+;;  LD DE, 0x8000 ; Source
+;;  LD BC, 16 ; Number of bytes
+;;  CALL @MEMCPY ; Copy 16 bytes from 0x8000 to 0x8100
+;;
+;; proc @MEMCPY(HL = destination, DE = source, BC = count) -> void;
+;;   The same order of arguments as the C memcpy(dst, src, n). The areas must NOT overlap (use @MEMMOVE then).
+;;   count = 0 copies nothing (a bare LDIR with BC = 0 would copy 65536 bytes)
+;;   reg A  -- clobbered
+;;   reg BC -- clobbered (0 after the copy)
+;;   reg DE -- clobbered (destination + count after the copy)
+;;   reg HL -- clobbered (source + count after the copy)
+IFDEF MEMCPY
+@MEMCPY:
+  LD A, B    ; Reg A = high byte of the count
+  OR C       ; A = B | C, the Z flag is set when the count is 0
+  RET Z      ; Nothing to copy, return to the caller
+  EX DE, HL  ; LDIR wants HL = source and DE = destination, so swap the two
+  LDIR       ; Copy BC bytes from (HL) to (DE), upwards
+  RET        ; Return to the caller
+ENDIF
+
+;;
+;; Example:
+;;  LD HL, 0x8001 ; Destination (it overlaps the source)
+;;  LD DE, 0x8000 ; Source
+;;  LD BC, 10 ; Number of bytes
+;;  CALL @MEMMOVE ; Move 10 bytes up by one byte, the result is right in both directions
+;;
+;; proc @MEMMOVE(HL = destination, DE = source, BC = count) -> void;
+;;   Like @MEMCPY, but the areas may overlap: copies upwards when destination < source, downwards otherwise
+;;   reg A  -- clobbered
+;;   reg BC -- clobbered (0 after the copy)
+;;   reg DE -- clobbered
+;;   reg HL -- clobbered
+IFDEF MEMMOVE
+@MEMMOVE:
+  LD A, B    ; Reg A = high byte of the count
+  OR C       ; A = B | C, the Z flag is set when the count is 0 (and the carry flag is cleared)
+  RET Z      ; Nothing to move, return to the caller
+  PUSH HL    ; Save the destination, the compare below destroys it
+  SBC HL, DE ; HL = destination - source: carry = destination < source, Z = the same address
+  POP HL     ; Restore the destination (POP does not touch the flags)
+  RET Z      ; Source and destination are the same, nothing to do
+  JR C, @MEMMOVE_up-$ ; Destination below source: copying upwards never overwrites bytes that are still to be read
+  EX DE, HL  ; Destination above source: copy downwards from the last byte. HL = source, DE = destination
+  ADD HL, BC ; HL = source + count
+  DEC HL     ; HL = address of the last source byte
+  EX DE, HL  ; DE = last source byte, HL = destination
+  ADD HL, BC ; HL = destination + count
+  DEC HL     ; HL = address of the last destination byte
+  EX DE, HL  ; HL = last source byte, DE = last destination byte
+  LDDR       ; Copy BC bytes from (HL) to (DE), downwards
+  RET        ; Return to the caller
+@MEMMOVE_up:
+  EX DE, HL  ; LDIR wants HL = source and DE = destination, so swap the two
+  LDIR       ; Copy BC bytes from (HL) to (DE), upwards
+  RET        ; Return to the caller
+ENDIF
+
+;;
+;; Example:
+;;  LD HL, 0x8000 ; Start of the area
+;;  LD E, 0xFF ; Value to write
+;;  LD BC, 16 ; Number of bytes
+;;  CALL @MEMSET ; Fill 16 bytes with 0xFF
+;;
+;; proc @MEMSET(HL = destination, E = value, BC = count) -> void;
+;;   Same order of arguments as the C memset(dst, value, n). count = 0 writes nothing. To clear memory use the value 0.
+;;   Writes the first byte, then LDIR copies every byte onto the next one (source = destination, destination + 1).
+;;   reg A  -- clobbered
+;;   reg BC -- clobbered (0 after the fill)
+;;   reg DE -- clobbered (destination + 1 + count - 1 after the fill)
+;;   reg HL -- clobbered (destination + count - 1 after the fill)
+IFDEF MEMSET
+@MEMSET:
+  LD A, B    ; Reg A = high byte of the count
+  OR C       ; A = B | C, the Z flag is set when the count is 0
+  RET Z      ; Nothing to fill, return to the caller
+  LD (HL), E ; Write the value into the first byte
+  DEC BC     ; One byte is done
+  LD A, B    ; Reg A = high byte of what is left
+  OR C       ; Z flag is set when only one byte was asked for
+  RET Z      ; That byte is written already, return to the caller
+  LD D, H    ; DE = destination
+  LD E, L    ; Low byte of the destination
+  INC DE     ; DE = destination + 1, so LDIR copies each byte onto the next one
+  LDIR       ; Repeat the first byte over the rest of the area (BC bytes)
+  RET        ; Return to the caller
+ENDIF
+
+ENDIF

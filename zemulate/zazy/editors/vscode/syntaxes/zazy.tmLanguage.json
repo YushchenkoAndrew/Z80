@@ -112,6 +112,101 @@
           }
         },
         {
+          "comment": "#pragma optimize O2 | O2 on | O2 off (older: 2 | push 2 | pop): the word, the level and on / off each get their own colour",
+          "match": "^\\s*(#)\\s*(pragma)\\s+(optimize)\\b(?:\\s+(push|pop)\\b)?(?:\\s+(O[0-3]|[0-3]|default)\\b)?(?:\\s+(on|off)\\b)?",
+          "captures": {
+            "1": { "name": "punctuation.definition.directive.zazy" },
+            "2": { "name": "keyword.control.directive.zazy" },
+            "3": { "name": "keyword.control.directive.optimize.zazy" },
+            "4": { "name": "keyword.control.directive.optimize.zazy" },
+            "5": { "name": "constant.numeric.optlevel.zazy" },
+            "6": { "name": "constant.language.optstate.zazy" }
+          }
+        },
+        {
+          "match": "^\\s*(#)\\s*(pragma)\\s+(define)\\b\\s*([A-Za-z_]\\w*)?",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.directive.zazy"
+            },
+            "2": {
+              "name": "keyword.control.directive.zazy"
+            },
+            "3": {
+              "name": "keyword.control.directive.define.zazy"
+            },
+            "4": {
+              "name": "variable.other.label.asm.zazy"
+            }
+          }
+        },
+        {
+          "comment": "#pragma asm LINE: `NAME EQU expr` coloured like a hand written .z80 constant table (label, directive, referenced names, numbers)",
+          "name": "meta.embedded.line.asm.zazy",
+          "begin": "^\\s*(#)\\s*(pragma)\\s+(asm)\\b(?:\\s+([A-Za-z_@.][\\w@.]*)(?=\\s+(?i:EQU|DEFL)\\b))?",
+          "beginCaptures": {
+            "1": {
+              "name": "punctuation.definition.directive.zazy"
+            },
+            "2": {
+              "name": "keyword.control.directive.zazy"
+            },
+            "3": {
+              "name": "keyword.other.asm.zazy"
+            },
+            "4": {
+              "name": "entity.name.function.preprocessor.zazy"
+            }
+          },
+          "end": "$",
+          "patterns": [
+            {
+              "match": ";.*$",
+              "name": "comment.line.semicolon.asm.zazy"
+            },
+            {
+              "match": "//.*$",
+              "name": "comment.line.double-slash.asm.zazy"
+            },
+            {
+              "match": "\"[^\"\\n]*\"",
+              "name": "string.quoted.double.asm.zazy"
+            },
+            {
+              "match": "\\b(?i:INCLUDE|DEFINE|UNDEFINE|IFDEF|IFNDEF|ENDIF|MACRO|ENDM)\\b",
+              "name": "entity.name.function.preprocessor.zazy"
+            },
+            {
+              "match": "\\b(?i:ORG|EQU|DEFL|DB|DW|DS|DEFB|DEFW|DEFS)\\b",
+              "name": "keyword.other.directive.asm.zazy"
+            },
+            {
+              "match": "\\b0[xX][0-9A-Fa-f]+\\b|\\$[0-9A-Fa-f]+\\b|\\b[0-9][0-9A-Fa-f]*[hH]\\b",
+              "name": "constant.numeric.hex.asm.zazy"
+            },
+            {
+              "match": "\\b0[bB][01]+\\b|%[01]+\\b",
+              "name": "constant.numeric.binary.asm.zazy"
+            },
+            {
+              "match": "\\b[0-9]+\\b",
+              "name": "constant.numeric.decimal.asm.zazy"
+            },
+            {
+              "match": "[@_.]?[A-Za-z_][\\w@.]*",
+              "name": "variable.parameter.asm.zazy"
+            },
+            {
+              "match": "\\$",
+              "name": "variable.language.here.asm.zazy"
+            },
+            {
+              "match": "[-+*/%&|^~<>]",
+              "name": "keyword.operator.asm.zazy"
+            }
+          ]
+        },
+        {
           "match": "^\\s*(#)\\s*(undef|ifdef|ifndef|if|elif|else|endif|pragma|error|warning)\\b",
           "captures": {
             "1": {
@@ -237,7 +332,7 @@
           "name": "keyword.operator.sizeof.zazy"
         },
         {
-          "match": "\\b(static|extern|const|typedef|auto|naked|interrupt)\\b",
+          "match": "\\b(static|extern|const|typedef|auto|naked|interrupt|used)\\b",
           "name": "storage.modifier.zazy"
         },
         {
@@ -350,6 +445,15 @@
           }
         },
         {
+          "comment": "NAME EQU expr: the constant being defined",
+          "match": "^\\s*([A-Za-z_@.][\\w@.]*)(?=\\s+(?i:EQU|DEFL)\\b)",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.preprocessor.zazy"
+            }
+          }
+        },
+        {
           "match": "^\\s*((?:\\.|@|_)?[A-Za-z_][\\w@.]*)\\s*(:)",
           "captures": {
             "1": {
@@ -361,8 +465,12 @@
           }
         },
         {
-          "match": "\\b(?i:ORG|EQU|DB|DW|DS|DEFB|DEFW|DEFS|INCLUDE|MACRO|ENDM|DEFINE|UNDEFINE|IFDEF|IFNDEF|ENDIF)\\b",
-          "name": "keyword.control.directive.asm.zazy"
+          "match": "\\b(?i:INCLUDE|DEFINE|UNDEFINE|IFDEF|IFNDEF|ENDIF|MACRO|ENDM)\\b",
+          "name": "entity.name.function.preprocessor.zazy"
+        },
+        {
+          "match": "\\b(?i:ORG|EQU|DEFL|DB|DW|DS|DEFB|DEFW|DEFS)\\b",
+          "name": "keyword.other.directive.asm.zazy"
         },
         {
           "match": "\\b(?i:ADC|ADD|AND|BIT|CALL|CCF|CPDR|CPD|CPIR|CPI|CPL|CP|DAA|DEC|DI|DJNZ|EI|EXX|EX|HALT|IM|INC|INDR|IND|INIR|INI|IN|JP|JR|LDDR|LDD|LDIR|LDI|LD|NEG|NOP|OR|OTDR|OTIR|OUTD|OUTI|OUT|POP|PUSH|RES|RETI|RETN|RET|RLCA|RLC|RLA|RLD|RL|RRCA|RRC|RRA|RRD|RR|RST|SBC|SCF|SET|SLA|SRA|SRL|SUB|XOR)\\b",
@@ -390,7 +498,7 @@
         },
         {
           "match": "[@_.][A-Za-z_][\\w@.]*|\\b[A-Z_][A-Z0-9_]{2,}\\b",
-          "name": "variable.other.label.asm.zazy"
+          "name": "variable.parameter.asm.zazy"
         },
         {
           "match": "\\$",

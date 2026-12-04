@@ -5,7 +5,7 @@
 ;  AUTHOR: Andrew Yushchenko
 ;####################################################
 #include "../../lib/Init.z80"
-ALLOWED_INTERUPTS EQU IM_KEYBOARD
+ALLOWED_INTERRUPTS EQU IM_KEYBOARD
 
 
   ; ###################################################

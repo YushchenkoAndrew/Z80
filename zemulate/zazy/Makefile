@@ -32,11 +32,29 @@ test: all tests/embed
 	sh tests/symbols.sh libzazy.a
 	python3 tests/run.py
 	python3 tests/run.py --hand-math
+	python3 tests/run.py -O1
+	python3 tests/run.py -O2
+	python3 tests/run.py -O3
+	python3 tests/opt.py
+	python3 tests/regions.py > /dev/null
+	python3 tests/pragma.py
 	python3 tests/mulconst.py
 	python3 tests/divconst.py
+	ZAZY_OPT=-O1 python3 tests/divconst.py
+	ZAZY_OPT=-O1 python3 tests/mulconst.py
+	ZAZY_OPT=-O2 python3 tests/divconst.py
+	ZAZY_OPT=-O2 python3 tests/mulconst.py
+	ZAZY_OPT=-O3 python3 tests/divconst.py
+	ZAZY_OPT=-O3 python3 tests/mulconst.py
+	python3 tests/divmul16.py
 	python3 tests/bench.py > /dev/null
 	python3 tests/fuzz.py -n 100
 	python3 tests/fuzz.py --w8 -n 100
+	python3 tests/fuzz.py -O2 -n 100
+	python3 tests/fuzz.py -O3 -n 100
+	python3 tests/fuzzflow.py -n 100
+	python3 tests/fuzz.py --w8 -O2 -n 100
+	python3 tests/fuzz.py --w8 -O3 -n 100
 	python3 tests/floaterr.py
 	python3 tests/floatlib.py -n 3000
 	python3 tests/floatlib.py --split > /dev/null
@@ -48,7 +66,17 @@ vscode-sync:
 vscode: vscode-sync
 	cd editors/vscode && npx --yes @vscode/vsce package --no-dependencies --allow-missing-repository --skip-license
 
+# compile YOUR program:  make build      ==  (from the folder that holds zazy/ and assets/)
+#                        zazy -O3 --init ../lib/INIT.z80 --lib zazy/lib assets/zazy/main.zz
+# every part can be replaced:  make build OPT=-O1   MAIN=assets/zazy/other.zz   INIT=../lib/INIT.z80   ROOT=..   ZFLAGS="-D DEBUG=1"
+ROOT ?= ..
+MAIN ?= assets/zazy/main.zz
+INIT ?= ../lib/INIT.z80
+OPT  ?= -O3
+build: zazy
+	cd $(ROOT) && $(CURDIR)/zazy $(OPT) --init $(INIT) --lib $(CURDIR)/lib $(ZFLAGS) $(MAIN)
+
 clean:
 	rm -f zazy tools/z80run tools/z80bench tools/z80call
 
-.PHONY: all test clean
+.PHONY: all test build clean

@@ -1,4 +1,5 @@
 #pragma once
+#include <set>
 #include "Parser/AST.h"
 
 namespace Zazy {
@@ -34,6 +35,9 @@ struct FuncInfo {
   bool used = false;
   bool isStatic = false;
   bool isNaked = false;
+  bool isUsedMark = false;          // `used` marker: survives dead function removal
+  bool rootRef = false;         // referenced from outside any function (global initialiser, head asm)
+  std::set<FuncInfo*> callees;  // functions referenced from the body
   bool isInterrupt = false;
   bool hasCalls = false;
   Symbol* sym = nullptr;

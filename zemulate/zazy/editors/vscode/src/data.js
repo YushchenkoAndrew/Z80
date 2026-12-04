@@ -2,6 +2,7 @@
 
 const KEYWORD_DOCS = {
   interrupt: 'Function qualifier. Saves every register pair the body can touch (`AF BC DE HL IY`, plus `IX` when needed) and restores them before `RET`. Meant for handlers called by the `RST38` dispatcher / event loop. Combine with `asm("@LABEL")` to name the entry point.',
+  used: 'Function qualifier. The function is never removed as unused: `-O1` / `-O2` / `-O3` drop every function that `main`, `setup`, interrupt handlers, `asm("@LABEL")` definitions and global initialisers cannot reach, `used` marks one that only your own asm calls by label.',
   naked: 'Function qualifier. No prologue / epilogue, no `RET` is added: the body (usually `asm { ... }`) does everything.',
   asm: '`asm { ... }` raw Z80 asm. `{name}` expands to the operand of a C variable (`IX+3` for a local, `_name` for a global, the label for a function), so write `({x})` for a memory operand.\n\nAfter a function declarator: `asm("@LABEL", in(HL, A), out(HL), clobber(AF, DE))` binds an `extern` to a hand written routine; on a definition `asm("@LABEL")` only names the label.',
   __at: '`uint8_t port __at(0x7000);` pins a global to an address (memory mapped I/O), no storage is allocated.',
@@ -21,7 +22,7 @@ const KEYWORD_DOCS = {
   void: 'No value.',
 };
 
-const DIRECTIVES = ['include', 'define', 'undef', 'if', 'ifdef', 'ifndef', 'elif', 'else', 'endif', 'pragma once', 'error', 'warning'];
+const DIRECTIVES = ['include', 'define', 'undef', 'if', 'ifdef', 'ifndef', 'elif', 'else', 'endif', 'pragma once', 'pragma define', 'pragma asm', 'pragma optimize O0', 'pragma optimize O1', 'pragma optimize O2', 'pragma optimize O3', 'pragma optimize O2 on', 'pragma optimize O2 off', 'pragma optimize default', 'error', 'warning'];
 
 const MNEMONICS = ('ADC ADD AND BIT CALL CCF CP CPD CPDR CPI CPIR CPL DAA DEC DI DJNZ EI EX EXX HALT IM IN INC IND INDR INI INIR JP JR ' +
   'LD LDD LDDR LDI LDIR NEG NOP OR OTDR OTIR OUT OUTD OUTI POP PUSH RES RET RETI RETN RL RLA RLC RLCA RLD RR RRA RRC RRCA RRD RST SBC SCF ' +

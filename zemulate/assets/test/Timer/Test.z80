@@ -5,7 +5,7 @@
 ;	AUTHOR: Andrew Yushchenko
 ;####################################################
 INCLUDE "../../lib/INIT.z80"
-ALLOWED_INTERUPTS EQU 0
+ALLOWED_INTERRUPTS EQU 0
 
 @SCAN_CODE_IM			EQU RST38_end
 @LCD_OUT 					EQU RST38_end

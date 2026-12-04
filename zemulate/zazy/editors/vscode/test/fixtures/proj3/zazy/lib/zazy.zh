@@ -1,0 +1,3 @@
+#pragma once
+extern void putc(uint8_t c) asm("RST 0x10", in(A));
+struct Timestamp { uint8_t hour; };

@@ -15,6 +15,9 @@ struct Ins {
   std::string a, b;        // operands; BRANCH: a = condition ("" for none), b = target label
   std::string cmt;         // trailing comment
   bool isLong = false;     // BRANCH: JP instead of JR
+  uint32_t uses = 0;       // CALL / RST: registers the callee reads (bit 0 A, 1 B, 2 C, 3 D, 4 E, 5 H, 6 L), valid when usesKnown
+  bool usesKnown = false;  //   false = assume it reads all of them
+  int8_t lvl = -1;         // `#pragma optimize` level of the statement it came from, -1 = the level of the function
 };
 
 namespace InsUtil {
@@ -245,7 +248,7 @@ inline void relax(std::vector<Ins>& v) {
       size_t lo = std::min(i, t), hi = std::max(i, t);
       bool unk = unknownPrefix[hi + 1] - unknownPrefix[lo] > 0;
       int off = addr[t] - (addr[i] + 2);
-      if (unk || off < -126 || off > 129) { v[i].isLong = true; changed = true; }
+      if (unk || off < -128 || off > 127) { v[i].isLong = true; changed = true; }     // JR reaches -128..127 from the end of the instruction
     }
     if (!changed) break;
   }
