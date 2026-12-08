@@ -5,7 +5,8 @@ void used_leaf() { }
 void only_from_dead() { used_leaf(); }
 void dead() { only_from_dead(); }
 static void static_unused() { }
-used void kept() { }
+#pragma used
+void kept() { }
 void via_ptr() { }
 void from_asm() { }
 interrupt void isr() { }

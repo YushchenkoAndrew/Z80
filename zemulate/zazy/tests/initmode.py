@@ -89,7 +89,7 @@ def main():
         "stdin": 'uint8_t line[16]; uint8_t n;\nvoid on_key() { uint8_t c; while ((c = stdin_get())) { if (n < 16) line[n++] = c; if (c == 3) stdin_flush(); } }\nvoid setup() { task_t old = stdin_listen(on_key); if (stdin_count()) n = 0; }\nvoid main() { }',
         "floats": 'float_24t v = 2.5; float_16t h = 1.5h;\nvoid main() { v = sin(v) * 2.0 + sqrt(v); h = f16_exp(h); hex_display((uint8_t)v); }',
     }
-    flags = ["--init", "../../lib/INIT.z80", "--math", "../../src/lib/Math.z80", "--float-lib", "../../src/lib/FloatMath.z80"]
+    flags = ["--data-base", "0x8000", "--init", "../../lib/INIT.z80", "--math", "../../src/lib/Math.z80", "--float-lib", "../../src/lib/FloatMath.z80"]
     first_sym = None
     for name, body in progs.items():
         src = os.path.join(hello, name + ".zz")

@@ -224,7 +224,7 @@ class Workspace {
     let t = type, guard = 0;
     while (t && guard++ < 10) {
       t = t.replace(/\bconst\b/g, '').replace(/\[[^\]]*\]/g, '').replace(/\*/g, '').trim();
-      const m = /^(?:struct\s+)?([A-Za-z_]\w*)$/.exec(t);
+      const m = /^(?:(?:struct|union)\s+)?([A-Za-z_]\w*)$/.exec(t);
       if (!m) return null;
       if (ctx.structs[m[1]]) return m[1];
       t = ctx.aliases[m[1]];
@@ -400,6 +400,28 @@ class Workspace {
     const ix = this.index(file);
     const out = [];
     for (const tok of ix.tokens) if (tok.t === 'id' && names.has(tok.v)) out.push({ line: tok.line, col: tok.col, len: tok.v.length });
+    for (const tok of ix.tokens) {                                           // asm { LD HL, {MEMORY_SIZE - 4} }: only inside the braces a #define is a use
+      if (tok.t !== 'asm') continue;
+      const body = text.slice(tok.bodyOff, tok.end);
+      for (let i = 0; i < body.length; i++) {
+        const c = body[i];
+        if (c === ';') { while (i < body.length && body[i] !== '\n') i++; continue; }
+        if (c === '"') { i++; while (i < body.length && body[i] !== '"' && body[i] !== '\n') i++; continue; }
+        if (c !== '{') continue;
+        let depth = 1, j = i + 1;
+        while (j < body.length && depth > 0) { if (body[j] === '{') depth++; else if (body[j] === '}') depth--; j++; }
+        if (depth) break;
+        const re = /[A-Za-z_]\w*/g;
+        const inner = body.slice(i + 1, j - 1);
+        let w;
+        while ((w = re.exec(inner))) {
+          if (!names.has(w[0])) continue;
+          const p = posOf(text, tok.bodyOff + i + 1 + w.index);
+          out.push({ line: p.line, col: p.col, len: w[0].length });
+        }
+        i = j - 1;
+      }
+    }
     for (const d of ix.directives || []) {                                   // #if X / #ifdef X / #ifndef X / #elif X / #undef X
       const m = /^#\s*(?:ifdef|ifndef|if|elif|undef)\b/.exec(d.text);
       if (!m) continue;
@@ -470,7 +492,7 @@ class Workspace {
     if (j < 0 || toks[j].t !== 'id') return false;
     const v = toks[j].v;
     if (BUILTIN_TYPES.has(v) || QUALIFIERS.has(v) || (ix.typedefs && ix.typedefs.has(v))) return true;
-    return j > 0 && toks[j - 1].t === 'id' && (toks[j - 1].v === 'struct' || toks[j - 1].v === 'enum');
+    return j > 0 && toks[j - 1].t === 'id' && (toks[j - 1].v === 'struct' || toks[j - 1].v === 'union' || toks[j - 1].v === 'enum');
   }
 
   /** all uses of the symbol under the cursor, the definitions included: [{file, line, col, len}] */
@@ -554,6 +576,20 @@ class Workspace {
       return { range: { start: ls, end: le }, markdown: md };
     }
 
+    // a `#pragma used` line
+    if (/^\s*#\s*pragma\s+used\b/.test(text.slice(ls, le))) {
+      return { range: { start: ls, end: le }, markdown: '**#pragma used** - the function below survives dead function removal (`-O1` / `-O2` / `-O3`), e.g. one that only your own asm calls by label. (Replaces the old `used` keyword.)' };
+    }
+
+    // a `#pragma reg` line: what the register may hold
+    if (/^\s*#\s*pragma\s+reg\b/.test(text.slice(ls, le))) {
+      const reg = (/pragma\s+reg\s+(\w+)/i.exec(text.slice(ls, le)) || [])[1];
+      let md = '**#pragma reg** - the next global variable lives in a register instead of in RAM: `IY` (16 bit: pointer, `uint16_t`), `IYL` / `IYH` (8 bit), or in the shadow bank: `BC\'` `DE\'` `HL\'` (16 bit), `B\'` .. `L\'` (8 bit).\n\n' +
+        '`blk->field` becomes `(IY+d)`, `blk++` is `INC IY`. A shadow register is reached with `EXX` .. `EXX` around each access, so no interrupt handler may use the variable and your own asm must not use `EXX`. Loaded with its start value by `@ZZ_INIT`. The main bank is refused: `HL DE BC A B..L` are the working registers of every expression and call, `IX` is the frame pointer.';
+      if (reg) { const v = ix.symbols.find(x => x.reg && x.regLine === text.slice(0, off).split('\n').length - 1); if (v) md += '\n\nApplies to `' + v.name + '` (' + v.reg + ').'; }
+      return { range: { start: ls, end: le }, markdown: md };
+    }
+
     const acc = Workspace.accessBefore(text, w.start);
     let sym = null;
     if (acc && acc.expr) {
@@ -586,6 +622,7 @@ class Workspace {
 
   describe(file, sym) {
     let md = '```zazy\n' + (sym.detail || sym.name) + '\n```\n';
+    if (sym.reg) md += '\nLives in register **' + sym.reg + '** (`#pragma reg`, line ' + (sym.regLine + 1) + '): no RAM, no address.\n';
     if (sym.optLevel !== undefined && sym.optLevel !== null)
       md += '\n**Optimisation: -O' + sym.optLevel + '** ' + (sym.optVia === 'region' ? '(`#pragma optimize ... on` region, line ' : '(`#pragma optimize`, line ') + (sym.optLine + 1) + ')\n';
     if (sym.kind === 'function' && sym.label) {

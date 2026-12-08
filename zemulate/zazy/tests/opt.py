@@ -19,7 +19,8 @@ def expected(path):
 def build(src, work, asm, level):
     base = os.path.splitext(os.path.basename(src))[0] + level
     z80, binf = os.path.join(work, base + ".z80"), os.path.join(work, base + ".bin")
-    r = subprocess.run([ZAZY, "--bare", level, "-I", os.path.dirname(src), "-o", z80, src], capture_output=True, text=True)
+    flags = [w for l in open(src, encoding="utf-8") if l.startswith("//! ") for w in l[4:].split()]     # `//! --heap`: options of this case only
+    r = subprocess.run([ZAZY, "--bare", level, *flags, "-I", os.path.dirname(src), "-o", z80, src], capture_output=True, text=True)
     if r.returncode: return None, "COMPILE " + r.stdout + r.stderr
     r = subprocess.run([asm, base + ".z80", base + ".bin", base + ".sym"], cwd=work, capture_output=True, text=True)
     if r.returncode or not os.path.exists(binf): return None, "ASM " + r.stdout + r.stderr
@@ -81,7 +82,7 @@ def main():
                 if r[0] or r[1] != chr(want):
                     bad += 1; print("FAIL jr range: %d statements, z=%d, %s: got %r want %r" % (k, z, lv, r[1], chr(want)))
 
-    # `#pragma define NAME` is emitted as `DEFINE NAME` between the asm includes, in source order
+    # `#pragma define NAME` is emitted as `DEFINE NAME` on top of the INCLUDEs (source order, duplicates once)
     src = os.path.join(work, "pr.zz")
     open(src, "w").write('#pragma define WANT_A\n#include "lib_x.z80"\n#pragma define WANT_B\n#pragma define WANT_A\nvoid main() { }\n')
     out = subprocess.run([ZAZY, "-o", os.path.join(work, "pr.z80"), src], capture_output=True, text=True)
@@ -92,7 +93,7 @@ def main():
     top2 = open(os.path.join(work, "pr2.z80")).read().split(";; Variables")[0] if out2.returncode == 0 else out2.stderr
     if 'INCLUDE "lib/INIT.z80"\nALLOWED_INTERRUPTS EQU IM_RTC | IM_KEYBOARD\nINCLUDE "lib_x.z80"\nFOO EQU 5\n' not in top2:
         bad += 1; print("FAIL #pragma asm: unexpected output order\n" + top2)
-    for want in ('INCLUDE "lib/INIT.z80"\nDEFINE WANT_A\nINCLUDE "lib_x.z80"\nDEFINE WANT_B\n',):
+    for want in ('\nDEFINE WANT_A\nDEFINE WANT_B\n\nINCLUDE "lib/INIT.z80"\nINCLUDE "lib_x.z80"\n',):
         if want not in top or top.count("DEFINE WANT_A") != 1:
             bad += 1; print("FAIL #pragma define: unexpected output order\n" + top)
 

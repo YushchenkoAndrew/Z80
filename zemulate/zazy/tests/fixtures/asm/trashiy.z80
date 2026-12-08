@@ -1,0 +1,6 @@
+;; test helper: a hand written routine that destroys IY (and says so in its clobber list)
+;; func TRASH_IY() -> void;
+;;   reg IY -- destroyed
+@TRASH_IY:
+  LD IY, 0xBEEF    ; trash IY
+  RET

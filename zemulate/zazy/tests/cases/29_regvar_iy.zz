@@ -1,0 +1,50 @@
+#include "inc/print.zh"
+//> 4660
+//> 99
+//> 5
+//> 4660
+//> 33029
+//> 1
+//> 33039
+//> 108
+//> 33039
+//> 1
+//> 16
+//> 7
+//> 77
+//> 4660
+// #pragma reg IY: a global pointer that lives in register IY, no RAM. blk->field becomes (IY+d), blk++ INC IY.
+struct Blk { uint16_t next; uint16_t size; uint8_t tag; };
+#pragma reg IY
+struct Blk* blk = (struct Blk*)0x8100;
+uint16_t plain = 7;
+uint16_t add(uint16_t a, uint16_t b) { return a + b; }
+uint16_t sum3(uint16_t a, uint16_t b, uint16_t c) { return a + b + c; }
+uint16_t (*fp)(uint16_t, uint16_t);
+void main() {
+  blk->next = 0x1234;
+  blk->size = 99;
+  blk->tag = 5;
+  pu(blk->next); pu(blk->size); pu(blk->tag);
+  blk->next = blk->next;
+  pu(blk->next);
+  blk = blk + 1;                       // one struct (5 bytes) further
+  pu((uint16_t)blk);
+  blk--;
+  pu(blk == (struct Blk*)0x8100);
+  blk += 3;
+  pu((uint16_t)blk);
+  plain = plain + 100 + (uint16_t)add(1, 0);
+  pu(plain);
+  pu((uint16_t)blk);                   // calls and arithmetic never touch IY
+  fp = add;
+  pu(fp(7, 9) == 16);                  // call through a function pointer: IX carries the target while IY is a variable
+  pu(fp(10, 6));
+  pu(fp(3, 4));
+  struct Blk* q = blk;
+  q->tag = 77;
+  blk = (struct Blk*)0x8100;
+  blk[3].tag = 77;
+  pu(q->tag);
+  pu(blk->next);
+}

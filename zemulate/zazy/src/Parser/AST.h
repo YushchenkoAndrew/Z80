@@ -31,6 +31,7 @@ public:
 
   std::string name;
   Symbol* sym = nullptr;
+  bool globalOnly = false;   // inside an inlined function body: the name is looked up among the globals, a local of the caller must not capture it
 };
 
 /** - ! ~ * & ++ -- (prefix) */
@@ -72,6 +73,7 @@ public:
   expr_t target, value;
   Type* opTy = nullptr;
   bool isInit = false;     // the initialiser of a declaration (may write a const object)
+  bool rawBits = false;    // Sema: store of a whole bit-field storage unit (made by the bit-field lowering, not to be lowered again)
 };
 
 class Ternary : public Expression {
@@ -88,6 +90,7 @@ public:
   ACCEPT(ExprComma)
 
   expr_t l, r;
+  bool bf = false;         // Sema: `l` is a bit-field store, `r` its value; dropped where the value is not used
 };
 
 class Group : public Expression {
@@ -155,7 +158,12 @@ public:
   Array(std::vector<expr_t> e): elems(std::move(e)) {}
   ACCEPT(ExprArray)
 
-  std::vector<expr_t> elems;
+  /** one step of a designator: `.name` or `[index]` */
+  struct Desig { bool field = false; std::string name; int32_t index = 0; token_t tok; };
+
+  std::vector<expr_t> elems;                  // after Sema: positional, a null entry means "zero"
+  std::vector<std::vector<Desig>> desig;      // parser: per element the designator chain (empty = none); Sema folds it into `elems` and clears it
+  int member = 0;                             // Sema, union: index of the member that is initialized
 };
 };
 
@@ -190,6 +198,7 @@ public:
   bool isExtern = false;
   bool isConst = false;
   bool hasAddr = false;                 // uint8_t reg __at(0x6000);  fixed address, no storage
+  std::string reg;                      // `#pragma reg IY`: lives in that register (IY, IYH, IYL), no RAM
   uint32_t addr = 0;
   Symbol* sym = nullptr;
   std::vector<stmt_t> initCode;         // Sema: locals, the initializer lowered into assignments
@@ -208,7 +217,8 @@ public:
   bool isExtern = false;
   bool isNaked = false;
   bool isInterrupt = false;   // saves and restores every register the body can touch
-  bool isUsedMark = false;        // `used`: never removed as unused (-O1 and up)
+  bool isUsedMark = false;        // `#pragma used`: never removed as unused (-O1 and up)
+  bool isInline = false;          // `inline`: calls are expanded in place when the body is one expression (see Semantic::tryInline)
   Binding bind;
   FuncInfo* info = nullptr;
 };

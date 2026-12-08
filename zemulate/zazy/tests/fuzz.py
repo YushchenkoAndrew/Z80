@@ -4,6 +4,8 @@
   python3 tests/fuzz.py [-n programs] [-s seed] [-O1 | -O2 | -O3] [--asm PATH]
 
   --w8 switches to 8 bit variables (every intermediate result is cast back to 8 bit).
+  --reg puts variables into registers (`#pragma reg IY`; with --w8 IYL and IYH): the results must not change.
+  --shadow with --reg: the shadow bank instead (BC' for the 16 bit one, B' / D' for the 8 bit ones).
 
 Random expression programs over uint16_t / int16_t variables (8 bit variables only enter
 through casts) are compiled, executed on tools/z80run and compared with a Python model of the
@@ -13,6 +15,16 @@ import os, random, subprocess, sys, tempfile, shutil
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ZAZY, RUN = os.path.join(ROOT, "zazy"), os.path.join(ROOT, "tools", "z80run")
+
+REG = "--reg" in sys.argv
+def decl(n, ty, first):
+    """`ty n;` -- with --reg the first variable of each width lives in a register"""
+    pr = ""
+    W8 = "--w8" in sys.argv
+    if REG and first and (ty == "uint16_t" and not W8 or ty in ("uint8_t", "int8_t") and W8):      # IY excludes IYL / IYH: one run each
+        sh = "--shadow" in sys.argv
+        pr = "#pragma reg %s\n" % (("BC'" if sh else "IY") if ty == "uint16_t" else ("B'" if sh else "IYL") if ty.startswith("u") else ("D'" if sh else "IYH"))
+    return pr + "%s %s;" % (ty, n)
 
 def wrap(v, signed):
     v &= 0xFFFF
@@ -129,7 +141,9 @@ def program8(seed, nexpr=25):
         v = rnd.choice([0, 1, 127, 128, 255, rnd.randrange(256)]) if ty == "uint8_t" else rnd.choice([0, 1, -1, 127, -128, rnd.randrange(-128, 128)])
         env["v%d" % i] = (v, ty.startswith("int"), ty)
     src = ["void ph(uint8_t v) { for (uint8_t i = 0; i < 2; i++) { uint8_t n = v >> 4; putc(n < 10 ? '0' + n : 'A' + n - 10); v <<= 4; } putc('\\n'); }"]
-    for n, (v, sg, ty) in env.items(): src.append("%s %s;" % (ty, n))
+    seen = set()
+    for n, (v, sg, ty) in env.items():
+        src.append(decl(n, ty, ty not in seen)); seen.add(ty)
     src.append("void main() {")
     for n, (v, sg, ty) in env.items(): src.append("  %s = %d;" % (n, v))
     want = []
@@ -152,8 +166,9 @@ def program(seed, nexpr=25):
         n = "v%d" % i
         env[n] = (v, ty.startswith("int"), ty)
     src = ["void ph(uint16_t v) { for (uint8_t i = 0; i < 4; i++) { uint8_t n = v >> 12; putc(n < 10 ? '0' + n : 'A' + n - 10); v <<= 4; } putc('\\n'); }"]
+    seen = set()
     for n, (v, sg, ty) in env.items():
-        src.append("%s %s;" % (ty, n))
+        src.append(decl(n, ty, ty in ("uint16_t", "uint8_t", "int8_t") and ty not in seen)); seen.add(ty)
     src.append("void main() {")
     for n, (v, sg, ty) in env.items():
         src.append("  %s = %d;" % (n, v))

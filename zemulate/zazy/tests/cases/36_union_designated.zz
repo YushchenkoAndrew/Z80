@@ -1,0 +1,105 @@
+#include "inc/print.zh"
+//> 0
+//> 2
+//> 52
+//> 18
+//> 178
+//> 161
+//> 7
+//> 0
+//> 0
+//> 5
+//> 0
+//> 9
+//> 3
+//> 6
+//> 1
+//> 7
+//> 9
+//> 4
+//> 7
+//> 4
+//> 3
+//> 0
+//> 77
+//> 6
+//> 1
+//> 0
+//> 9
+//> 2
+//> 1
+//> 4
+//> 8
+//> 0
+//> 5
+//> 2
+//> 0
+//> 5
+//> 2
+//> 0
+//> 2
+//> 85
+// unions (members share offset 0, size is the largest member), unnamed unions inside a struct, designated initializers:
+// `.member = v`, `[index] = v`, chains like `.p[1].c = v`, positional entries after a designator continue from it, `uint8_t a[] = {[5] = 1}` sizes the array.
+struct P { uint8_t a; uint8_t b; uint16_t c; };
+union U { uint8_t b[2]; uint16_t w; };
+struct T { uint8_t tag; union { uint8_t lo; uint16_t full; }; uint8_t end; };
+struct Q { struct P p[2]; uint8_t v; };
+
+struct P gp = { .b = 2, .c = 0x1234 };
+union U gu = { .w = 0xA1B2 };
+union U gu0 = { { 7 } };
+uint8_t garr[6] = { [1] = 5, [4] = 9, 3 };
+uint8_t gsz[] = { 1, [5] = 6 };
+struct T gt = { .tag = 1, .lo = 7, .end = 9 };
+struct Q gq = { .p = { [1] = { .a = 4 } }, .v = 3 };
+struct Q gq2 = { .p[1].c = 77, .p[0].b = 6 };
+
+void main() {
+  struct P lp = { .c = 9, .a = 1 };
+  union U lu = { .b = { 1, 2 } };
+  uint8_t larr[8] = { [2] = 4, [6] = 8 };
+  struct T lt = { 5, .full = 0x0102 };
+  struct Q lq = { .p = { [1] = { .b = 5 } }, .v = 2 };
+  pu(gp.a);
+  pu(gp.b);
+  pu((uint8_t)gp.c);
+  pu((uint8_t)(gp.c >> 8));
+  pu((uint8_t)gu.w);
+  pu(gu.b[1]);
+  pu(gu0.b[0]);
+  pu(gu0.b[1]);
+  pu(garr[0]);
+  pu(garr[1]);
+  pu(garr[3]);
+  pu(garr[4]);
+  pu(garr[5]);
+  pu(sizeof(gsz));
+  pu(gt.tag);
+  pu(gt.lo);
+  pu(gt.end);
+  pu(sizeof(struct T));
+  pu((uint8_t)gt.full);
+  pu(gq.p[1].a);
+  pu(gq.v);
+  pu(gq.p[0].a);
+  pu((uint8_t)gq2.p[1].c);
+  pu(gq2.p[0].b);
+  pu(lp.a);
+  pu(lp.b);
+  pu((uint8_t)lp.c);
+  pu(lu.b[1]);
+  pu(lu.b[0]);
+  pu(larr[2]);
+  pu(larr[6]);
+  pu(larr[7]);
+  pu(lt.tag);
+  pu((uint8_t)lt.full);
+  pu(lt.end);
+  pu(lq.p[1].b);
+  pu(lq.v);
+  pu(lq.p[0].b);
+  pu(sizeof(union U));
+  lt.lo = 0x55;
+  pu((uint8_t)lt.full);
+}

@@ -38,6 +38,26 @@ test: all tests/embed
 	python3 tests/opt.py
 	python3 tests/regions.py > /dev/null
 	python3 tests/pragma.py
+	python3 tests/forward.py
+	python3 tests/heap.py
+	python3 tests/regvar.py
+	python3 tests/volatile.py
+	python3 tests/features.py
+	python3 tests/clobber.py
+	python3 tests/regalloc.py
+	python3 tests/loops.py
+	python3 tests/switch.py
+	python3 tests/autoinline.py
+	python3 tests/clone.py
+	python3 tests/promote.py
+	python3 tests/cmp16.py
+	python3 tests/mapcheck.py
+	python3 tests/asmconst.py
+	python3 tests/robust.py
+	python3 tests/fuzzptr.py -n 60
+	python3 tests/fuzzcall.py -n 60
+	python3 tests/fuzzclob.py -n 60
+	python3 tests/fuzzclone.py -n 60
 	python3 tests/mulconst.py
 	python3 tests/divconst.py
 	ZAZY_OPT=-O1 python3 tests/divconst.py
@@ -53,6 +73,13 @@ test: all tests/embed
 	python3 tests/fuzz.py -O2 -n 100
 	python3 tests/fuzz.py -O3 -n 100
 	python3 tests/fuzzflow.py -n 100
+	python3 tests/fuzzflow.py --reg -n 100
+	python3 tests/fuzz.py --reg -n 100
+	python3 tests/fuzz.py --reg --w8 -n 100
+	python3 tests/fuzz.py --reg -O2 -n 100
+	python3 tests/fuzz.py --reg --w8 -O3 -n 100
+	python3 tests/fuzz.py --reg --shadow -n 100
+	python3 tests/fuzz.py --reg --shadow --w8 -O2 -n 100
 	python3 tests/fuzz.py --w8 -O2 -n 100
 	python3 tests/fuzz.py --w8 -O3 -n 100
 	python3 tests/floaterr.py

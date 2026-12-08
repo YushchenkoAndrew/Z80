@@ -4,7 +4,7 @@
   python3 tests/run.py [-v] [-k substring] [--hand-math] [-O1 | -O2 | -O3] [--asm PATH_TO_ASSEMBLER]
 
 Every tests/cases/*.zz is compiled with --bare, assembled, executed on tools/z80run and the
-captured output is compared with the `//> text` lines inside the source.
+captured output is compared with the `//> text` lines inside the source. `//! --opt` lines add compiler options for that case.
 
 The assembler is your own one (the interpreter project); point to it with --asm or $ZAZY_ASM.
 It is called as   ASM in.z80 out.bin [out.sym]   with the current directory containing lib/.
@@ -26,7 +26,8 @@ def build_and_run(src, work, asm, steps=5_000_000, extra=()):
     base = os.path.splitext(os.path.basename(src))[0]
     z80 = os.path.join(work, base + ".z80")
     binf = os.path.join(work, base + ".bin")
-    r = subprocess.run([ZAZY, "--bare", "-I", os.path.dirname(src), *extra, "-o", z80, src], capture_output=True, text=True)
+    flags = [w for l in open(src, encoding="utf-8") if l.startswith("//! ") for w in l[4:].split()]     # `//! --heap`: options of this case only
+    r = subprocess.run([ZAZY, "--bare", "-I", os.path.dirname(src), *extra, *flags, "-o", z80, src], capture_output=True, text=True)
     if r.returncode:
         return "COMPILE", r.stdout + r.stderr
     r = subprocess.run([asm, base + ".z80", base + ".bin", base + ".sym"], cwd=work, capture_output=True, text=True)

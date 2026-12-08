@@ -1,0 +1,38 @@
+#include "inc/print.zh"
+#include "asm/trash.z80"
+//> 17
+//> 9
+//> 144
+//> 45
+//> 0
+//> 77
+//> 15
+// An `asm { CALL x }` line is a black box for the optimiser: everything is clobbered, so a value that lives across it must be saved,
+// and a function that only has such lines (no label, no jump, no IX) is still optimised around them.
+uint16_t calls;
+
+uint16_t f(uint16_t a, uint16_t b) {
+  uint16_t s = a + b;
+  asm { CALL @TRASH }
+  if (a == 0) return s;
+  asm { CALL @TRASH }
+  return s + a * 2 + b;
+}
+uint8_t g8(uint8_t x, uint8_t y) {
+  uint8_t t = x ^ y;
+  asm { CALL @TRASH }
+  return t + x - y;
+}
+uint16_t loop(uint16_t n) {
+  uint16_t i, acc = 0;
+  for (i = 0; i < n; i++) { acc += i; asm { CALL @TRASH } }
+  return acc;
+}
+void* mal(uint16_t size) {
+  if (size == 0) return (void*)0;
+  asm { CALL @TRASH }
+  return (void*)size;
+}
+void main() {
+  pu(f(3, 4)); pu(f(0, 9)); pu(g8(200, 55)); pu(loop(10)); pu((uint16_t)mal(0)); pu((uint16_t)mal(77)); pu(calls);
+}

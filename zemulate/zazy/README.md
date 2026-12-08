@@ -28,7 +28,9 @@ make                       # builds ./zazy and tools/z80run (a tiny headless Z80
 | `--math PATH` | `INCLUDE` path of `Math.z80` (default `src/lib/Math.z80`), added automatically when the code calls `@MUL16x8` / `@DIV8` / `@DIV16x8` (only with `--hand-math`) |
 | `--lib DIR` | folder of `zazy.zh`. It also says where the other libraries are: the output `INCLUDE`s `DIR/MATH.z80` (and `DIR/INIT.z80`, `DIR/Math.z80` when they exist) unless `--init` / `--float-lib` / `--math` name them. A relative `DIR` is written relative to the output file (the assembler resolves an `INCLUDE` from the folder of the `.z80`): `zazy -O2 --lib zazy/lib assets/zazy/main.zz` gives `INCLUDE "../../zazy/lib/MATH.z80"` |
 | `--hand-math` | call your `@MUL16x8` / `@DIV8` / `@DIV16x8` where they are exact, instead of the built in (faster) routines |
-| `--data-base ADDR` | RAM address of the globals (default `0x8000`, SRAM) |
+| `--heap` | the globals are allocated with `_MALLOC` at start-up (**the default** in normal mode, see "Globals live in the heap"); with `--bare` it also calls `@MINIT` itself |
+| `--data-base ADDR` | old behaviour: the globals are assembled at a fixed RAM address (e.g. `0x8000`), nothing is allocated. Cannot be combined with `--heap` |
+| `--map FILE` | write a memory report (`-` prints it), see "Memory report" below |
 | `--no-comments` | plain asm without the explanatory comments |
 | `-O0` `-O1` `-O2` `-O3` | optimisation level, see "Optimising" below (default `-O0`: the code exactly as before). `-O1` = smallest code, `-O2` = same optimiser with the fast runtime routines, `-O3` = fastest |
 | `--no-stdlib` | do not read `lib/zazy.zh` |
@@ -43,7 +45,7 @@ make                       # builds ./zazy and tools/z80run (a tiny headless Z80
 ### How a program meets `INIT.z80`
 
 * `void setup()` becomes `SETUP`, `void main()` becomes `MAIN` (your event loop re-runs it).
-* When there are globals, `SETUP` starts with `CALL @ZZ_INIT`: it zeroes the bss and copies the
+* When there are globals, `SETUP` starts with `CALL @ZZ_INIT`: it reserves the memory of the globals (see below), zeroes the bss and copies the
   initial values (kept in ROM) to SRAM with `LDIR`. If you write no `setup()`, a stub is emitted.
 * `INIT.z80` includes ASCII, DEFS, LCD, TIMER and EVENT_LOOP itself (all include-guarded), but it needs a few hooks and the
   libraries the *program* calls (`@HEX`/`@REVERSE` live in HEX.z80, `@PRINT` in Utils, `@STR_PRINT` in String, `@BIN_BCD`/`@BCD_BIN` in Adapter); put them once in an asm file and
@@ -55,12 +57,100 @@ make                       # builds ./zazy and tools/z80run (a tiny headless Z80
   `#pragma asm LINE` is the general form: one verbatim asm line in the same place and order (`#pragma asm ALLOWED_INTERRUPTS EQU IM_KEYBOARD`).
   Like `asm {}` it lands after the `INCLUDE` of `INIT.z80`.
 
+### Globals live in the heap
+
+The compiler no longer writes to a fixed `0x8000` by itself (that is where your heap header lives). `@ZZ_INIT` first asks the allocator for
+what the program's globals need, then uses it:
+
+```
+LD HL, <data + bss bytes>   ; what the globals need
+CALL _MALLOC                ; reserved, nobody else gets this memory
+LD DE, ZZ_DATA              ; where the globals were assembled (MEMORY_SRAM_ADDR + MEMORY_BLK_HDR)
+OR A / SBC HL, DE           ; _MALLOC must return exactly that address
+JR NZ, @ZZ_INIT_fail-$      ; it did not -> HALT
+```
+
+The first `_MALLOC` on an empty heap always returns the first block's data address (`0x8004` with a 4 byte header), so the globals can be
+addressed absolutely (fast `LD A,(nn)`) and still belong to the heap: every later `_MALLOC` comes after them and `_FREE` never hands them out.
+What your `INIT.z80` has to do:
+
+* `#pragma define MINIT`, `MALLOC` and `FREE`, then `#include` the malloc library **before** anything uses the globals (it provides
+  `MEMORY_SRAM_ADDR` and `MEMORY_BLK_HDR`, which the generated `ZZ_DATA EQU` uses);
+* call `@MINIT` **before** `CALL SETUP` (and remove your own `minit()` from `setup()`, otherwise the globals are wiped);
+* if `@ZZ_INIT_fail` is reached (`MINIT` was not called, or the heap is smaller than the globals) the computer halts.
+
+`lib/zazy.zh` (included automatically) binds the heap for your own code: `void* malloc(uint16_t size)` (0 = out of memory), `void free(void* p)` and
+`void minit()`. They are plain `extern`s onto `_MALLOC`, `_FREE` and `@MINIT`, so the library must be in your program as above:
+
+```c
+uint8_t* buf = (uint8_t*)malloc(100);
+if (buf) { memset(buf, 0, 100); /* ... */ free(buf); }
+```
+
+`--data-base 0x8000` gives the old layout (no allocation) for programs that do not use the heap.
+
+### Variables in a register (`#pragma reg`)
+
+```c
+#pragma reg IY
+struct Blk* blk = (struct Blk*)MEMORY_SRAM;     // lives in IY: no RAM, no address
+
+#pragma reg IYL
+uint8_t ticks;                                  // 8 bit variables live in the halves IYL / IYH
+
+#pragma reg BC'
+uint16_t total;                                 // the shadow bank: BC' DE' HL' (16 bit), B' C' D' E' H' L' (8 bit)
+```
+
+`#pragma reg R` is for the **next global variable** (one variable per pragma). `@ZZ_INIT` loads the start value (0 without an
+initializer), after that the variable *is* the register: it survives calls, `interrupt` handlers and the optimiser, and every
+function sees the same value, like any global.
+
+**Which registers.** Only the ones that nothing else needs, everywhere:
+
+| register | holds | |
+|---|---|---|
+| `IY` | 16 bit: pointer, `uint16_t`, `int16_t`, `float_16t` | `blk->field`, `*blk`, `blk[3]` become `(IY+d)`, `blk++` is `INC IY`, `blk = 0x8100` is `LD IY,nn` |
+| `IYL`, `IYH` | 8 bit (`uint8_t`, `int8_t`, `char`) | `INC IYL`, `ADD A,IYL`, `LD A,IYL` ... (the halves are undocumented Z80 opcodes; your assembler has no mnemonic for them, so zazy writes them as `DB 0xFD, 0x7D ; LD A, IYL`) |
+| `BC'` `DE'` `HL'` | 16 bit | shadow bank, see below: every access is wrapped in `EXX` ... `EXX` |
+| `B'` `C'` `D'` `E'` `H'` `L'` | 8 bit | the halves of the shadow pairs (a pair and its halves exclude each other, `B'` and `C'` are free of each other) |
+
+`IY` and `IYL` / `IYH` overlap, so either one 16 bit variable or up to two 8 bit ones; the same for each shadow pair. Any other register is refused with the reason:
+`HL`, `DE`, `BC`, `A`, `B` ... `L` (the main bank) are the working registers of every expression and every call (accumulator, second operand, argument and
+result registers: a variable there would be overwritten by the next `+`, and keeping it would need another calling convention for every function and library routine),
+`IX` is the frame pointer (and MATH.z80 / the malloc library borrow it), `A'` can only be reached with `EX AF,AF'`, which swaps the flags too.
+
+**The shadow bank.** Nothing the compiler or the delivered libraries generate uses `EXX`, so `BC'` `DE'` `HL'` are free. A register of the shadow bank cannot be
+named by an instruction, so each access swaps the banks for the length of one instruction: `a++` on a variable in `BC'` is `EXX / INC BC / EXX`, `x = a` into `HL` is
+`EXX / PUSH BC / EXX / POP HL`, `ADD A, C'` is `EXX / ADD A,C / EXX` (`EXX` changes no flag, `A` is not part of the bank). Two accesses in a row share one `EXX` pair.
+It costs 8 T-states per access on top of the instruction (4 per `EXX`) and no RAM; it is for a counter, a pointer or a flag that is touched often and must stay out of
+the way of everything else. What you must know:
+* **No interrupt handler may touch the variable, and none may call a function that does**: an interrupt that arrives between the two `EXX` would find the banks swapped.
+  zazy refuses this at compile time (`... is called from the interrupt handler 'isr'`). A handler that does not use the variable is fine (it saves and restores what it uses).
+* **Your own asm must leave the shadow bank alone**: no `EXX` in `asm { }`, in a routine bound with `extern ... asm("@X")` or in an interrupt dispatcher that switches banks for speed
+  (a variable in `BC'` would be overwritten). Check `INIT.z80` and your libraries before using it.
+* a pair variable takes `PUSH` / `POP` to move between the banks, so a 16 bit shadow variable costs more than an `IY` one; 8 bit ones are cheap (`LD A,C'`).
+* the same rules as for `IY`: globals only, no `extern` / `const` / `__at` / array / struct / `float_24t`, `&v` is an error.
+
+**What it costs / saves.** Reading into `HL` is `PUSH IY / POP HL` (25 T-states, a `LD HL,(nn)` is 16), writing is `PUSH HL / POP IY`, so a register
+variable is a win where it is used as a *pointer* (`LD A,(IY+2)` 19 T-states against `LD HL,(blk) / LD DE,2 / ADD HL,DE / LD A,(HL)` 40), counted
+(`INC IY` 10 against 38) or loaded with a constant (`LD IY,nn` 14 against 26), and for 8 bit values (`LD A,IYL` 8 against `LD A,(nn)` 13).
+A pointer field offset has to fit `0..127`, bigger ones go through `PUSH IY / POP HL` and an add.
+
+**Rules**
+* globals only; no `extern`, `const`, `__at`, arrays, structs, `float_24t`; `&blk` is an error (a register has no address).
+* a call through a function pointer normally carries the target in IY; while a variable lives in IY it travels in IX instead (`PUSH IX / LD IX,target / CALL @ZZ_ICALLX / POP IX`; every callee keeps IX).
+* `interrupt` handlers do not save IY (a change of the variable they make is meant to stay); the other registers they use are saved as before.
+* a hand written routine that destroys IY must say so, `extern void f() asm("@F", clobber(IY))`: the compiler brackets the call with `PUSH IY / POP IY`. Without a `clobber` list a routine is assumed to leave IY alone, like IX (the libraries delivered with zazy do).
+* your own `asm { }` and asm files must leave IY alone as well (`{blk}` inside `asm { }` gives `IY`).
+* the optimiser does not keep a copy of the variable in another register: every read is a read of the register, so an interrupt handler's change is seen.
+
 ## The language
 
 C, reduced to what is useful here.
 
 * Types: `void uint8_t uint16_t int8_t int16_t` (also `char` = `uint8_t`), `float_16t`, `float_24t` (see *Floating point*), pointers, arrays
-  (multi-dimensional too), `struct` (nested), `enum`, `typedef`, `const`, `static`, `sizeof`.
+  (multi-dimensional too), `struct` (nested), `union`, bit-fields, `enum`, `typedef`, `const`, `volatile`, `static`, `inline`, `sizeof`.
 * Statements: `if else while do for switch case default break continue goto return`, blocks with
   local declarations anywhere, initializers `= {..}` / `= "text"` (also for locals).
 * Expressions: all C operators (`?:`, `,`, compound assignment, `++ --`, casts, `&x`, `*p`, `p->f`,
@@ -72,7 +162,32 @@ C, reduced to what is useful here.
   names. A call loads the target into `IY` and does `CALL @ZZ_ICALL` (`JP (IY)`), so the normal
   argument registers stay free: up to **3 parameters**, same as a direct call. Functions bound to
   their own registers with `in(...)`/`out(...)` cannot be pointed to.
-* `used void f() { ... }` marks a function that must survive dead function removal (`-O1`/`-O2`/`-O3`), e.g. one that only your own asm calls by label.
+* `#pragma used` in front of a function marks it as one that must survive dead function removal (`-O1`/`-O2`/`-O3`), e.g. one that only your own asm calls by label.
+  (It replaces the old `used` keyword, which is now an error that says so.)
+* `static` on a function or a global (file scope) makes it **private to the file it is written in**: another file (an `#include`d `.zz` or `.zh`, a header included) that names it gets
+  `'f' is static in a.zz and can only be used there`, a prototype of it in another file is a different function (`used but never defined`). Two files may each have a static of the same name:
+  the labels stay `@f` / `_x` while the name is unique and become `@f_s1` / `@f_s2` (one number per file) when another symbol of the program has it, so asm that names `@f` keeps working.
+  A declaration without `static` after a static one of the same file stays private (as in C), a `static` after a non-static one of the same file is an error. An `inline` function that names a
+  static of its own file is called, not expanded, from another file. A static function nothing reaches is not emitted (also at `-O0`). `inline` / `static inline`: a function whose body
+  is a single `return expr;` (or one expression statement, or nothing, for a `void` one) is **expanded at its calls**: no `CALL`, no argument registers, no frame, and
+  the optimiser sees the expression in its context. Every argument is converted to the type of its parameter first, so the result is the one of a call. An argument that
+  does something (a call, `++`, a `volatile` read) is evaluated exactly once: when the parameter is used more than once, or only under `&&` `||` `?:`, the call stays a call.
+  Anything `inline` cannot expand (more than one statement, recursion, an assigned parameter, `naked`, `interrupt`, an `asm(..)` binding) stays an ordinary function, so `inline`
+  is a hint that never changes the result. The function is still emitted when its address is taken. A `static inline` function nothing calls costs nothing.
+* `volatile uint8_t port __at(0x7000);` / `volatile uint8_t* p`: **every access really happens**, in the order written, at every `-O` level. A read is never dropped,
+  merged with another or answered from a register, a store is never removed, `port;` alone is a read, `port++` is a read and a write, `while (!(port & 1)) {}` reads each
+  round. The optimiser keeps its hands off these instructions, everything around them is optimised as usual. `volatile` works on variables, struct members (`struct R { volatile uint8_t b; }`),
+  pointees (`volatile uint8_t*`) and through `->` / `[]`. (Hardware registers behind `__at` are the use case; ordinary globals need none.)
+* **`union`** (`union U { uint8_t b[2]; uint16_t w; }`): every member starts at offset 0, the size is the largest member. A union or struct without a name inside a struct
+  (`struct T { uint8_t tag; union { uint8_t lo; uint16_t full; }; }`) makes its members members of the outer struct: `t.lo`, `t->full`. `struct X` and `union X` share one tag namespace.
+* **Bit-fields** (`struct F { uint8_t a : 3; uint8_t b : 5; int8_t s : 4; uint16_t w : 10; uint8_t : 2; uint8_t : 0; }`): packed from the lowest bit into a unit of the
+  declared type; a field never straddles two units, so `uint8_t a:5; uint8_t b:5;` use two bytes. `: 0` ends the unit, a field without a name is padding. A read is a shift and a mask
+  (sign extended for a signed type), `=` `op=` `++` `--` read-modify-write the unit: `f.b = 12` is `LD A,(f) / AND 7 / OR 0x60 / LD (f),A`. A bit-field has no address (`&f.b` is an error) and
+  the lvalue it is reached through is evaluated several times, so it must not contain a call or `++` (`p()->a = 1` is refused, `arr[i].a = 1` is fine). Layout is zazy's own
+  (packed structs, little endian units): it is not the layout of any C compiler, so do not use it for data shared with another program.
+* **Designated initializers**: `struct P p = { .b = 2, .c = 0x1234 };`, `uint8_t a[8] = { [1] = 5, [6] = 9, 3 };` (an entry after a designator continues from it),
+  `struct Q q = { .p[1].c = 77 }`, `union U u = { .w = 0xA1B2 };`, a member of an unnamed union by its name. Members nobody names are zero. `uint8_t a[] = { [7] = 1 }`
+  has 8 elements. Locals are filled with stores and one `zz_memset` for a gap, globals are part of the image. (Brace elision is not supported: nested aggregates need their own braces.)
 * `interrupt void f() { ... }` saves every register pair the body can touch (it looks at the generated
   code: a leaf handler pushes just `AF`/`HL`, a bound routine's `clobber(...)` list is honoured, raw
   asm or an unbound call means all) and restores them before `RET`. It is meant for your `RST38`
@@ -90,6 +205,22 @@ C, reduced to what is useful here.
   ```
   `{name}` expands to the operand text of a variable: `IX+3` for a local (so write `({x})`), `_name` for a global; a function
   name gives its label. `naked` functions have no prologue/epilogue.
+  Anything else in braces is a **constant expression** that the compiler calculates and writes as a number: `#define` values, enumerators,
+  `sizeof`, casts and the C operators. No C `#define` is ever emitted into the asm, and macros outside the braces are not expanded:
+  ```
+  #define MEMORY_SRAM 0x8000
+  #define MEMORY_SIZE 0x1000
+  asm {
+    LD ({MEMORY_SRAM}), HL                                       ; LD (0x8000), HL
+    LD HL, {MEMORY_SIZE-sizeof(uint16_t)-sizeof(uint16_t)}       ; LD HL, 0x0FFC
+  }
+  asm("LD A, {MEMORY_SRAM >> 8}");                               ; the string form works the same
+  ```
+  Only a lone name stays a reference (`{buf}`); `{buf+1}` is an error (the compiler does not do label arithmetic, write `LD HL, {buf}` then `INC HL`).
+  `;` comments inside the asm are left untouched.
+  For the optimiser (`-O1` and up) a line of plain instructions (`CALL x`, `DI`, `LD (_g), HL` ...: no label, no jump, no `RET`, nothing that names
+  IX / IY / SP, so no `{local}`) is a black box that may use and destroy every register: the rest of the function is still optimised around it, and a value that
+  has to survive it is saved. A block with a label, a jump or a `{local}` keeps the whole function as written.
 * Hand written routines are bound with `extern`:
 
   ```c
@@ -132,7 +263,7 @@ programs with loops, `if`, `switch`, `break` / `continue`, calls, arrays and poi
 
 | level | what it does |
 |---|---|
-| `-O1` | **dead function removal**: only functions reachable from `main` / `setup` are emitted (a header full of helpers costs nothing unless used). Always kept: `main`, `setup`, `interrupt` functions, functions with an `asm("@LABEL")` binding, functions whose name appears in a global initialiser or in asm outside any function, and anything marked `used`. |
+| `-O1` | **dead function removal**: only functions reachable from `main` / `setup` are emitted (a header full of helpers costs nothing unless used). Always kept: `main`, `setup`, `interrupt` functions, functions with an `asm("@LABEL")` binding, functions whose name appears in a global initialiser or in asm outside any function, and anything marked `#pragma used`. |
 | | **no stack for the first operand**: in `a op b` where both sides are expressions, the first value waits in `B` (8 bit) or `DE` (16 bit) instead of `PUSH`/`POP` when the code of the second side provably leaves that register alone. |
 | | **liveness based clean-up** (`src/Codegen/Opt.h`, ideas of MDLZ80Optimizer, see below): a backward data flow over the branch graph tells which registers and flags are still needed after every instruction. With it: dead loads and ALU ops are deleted; a register or frame slot that already holds the value is not loaded again (`LD A,(IX+3)` twice, `LD (IX+0),L / LD L,(IX+0)`, the value just stored, a constant held in another register); `LD A,(IX+d) / LD L,A` becomes `LD L,(IX+d)`; `LD A,n / LD (IX+d),A` becomes `LD (IX+d),n`; `LD A,0` -> `XOR A`; `CP 0` -> `OR A`; `SUB 1` / `ADD A,1` / `CP 1` -> `DEC A` / `INC A` when the carry (and `A`) are dead; `OR A` after `AND` / `OR` / `XOR` or with dead flags is deleted; `LD A,(IX+d) / INC A / LD (IX+d),A` -> `INC (IX+d)`. Calls to your own functions and bound routines only read the registers of their parameters, so argument set-up is cleaned up too. |
 | | **branches**: jump threading (a jump to a `JP` goes straight to its target), `JP` to a `RET` becomes `RET` / `RET cc`, `Jcc X / JP Y / X:` becomes `Jncc Y`. |
@@ -140,6 +271,30 @@ programs with loops, `if`, `switch`, `break` / `continue`, calls, arrays and poi
 | | **compact runtime**: the multiply / divide routines (`ZZ_MUL8`, `ZZ_MUL8W`, `ZZ_MUL16`, `ZZ_DIV8`, `ZZ_DIV16x8`, `ZZ_DIVU16`, `ZZ_DIVS16`) are linked as loop versions, 14-45 bytes each instead of 100-320 for the unrolled ones, same register contracts. They are 3-6 times slower. `-O1` is the **small** level. |
 | `-O2` | the `-O1` optimiser with the **unrolled (fast, large) runtime routines**: everything above except the compact loops. Faster than `-O0` on the test programs and still smaller. |
 | `-O3` | the **fastest** level, memory is not a concern: `-O2` plus **loop inversion**: `L: test / Jcc exit / body / JP L` becomes `JP L / body / L: test / Jncc body`, one jump less per iteration (12 T-states); **shift runs**: `SRL A` x n / `ADD A,A` x n become `RRCA` / `RLCA` x min(n, 8-n) + `AND mask` when every flag is dead; **tail calls**: `CALL x` directly before `RET` becomes `JP x` (frameless functions). |
+
+#### What the levels do to calls, registers, loops and switches
+
+| | `-O1` | `-O2` | `-O3` |
+|---|---|---|---|
+| **callee clobber sets**: a call to a function whose code is known destroys only the registers that code writes (`Opt::written`, callee first); values kept in B / C / D / E / H / L survive it, `PUSH` / `POP` around calls and spills disappear. Bound / `extern` routines use their `clobber(...)` list, interrupt handlers, naked and raw-asm functions assume everything. | yes | yes | yes |
+| **register pairs**: a 16 bit local is kept in BC (low C / high B) or DE (low E / high D) when its slots are used as a pair; hot loop slots first (weights are T-states x 8^loop depth), copies (`LD E,C`) are propagated, `LD HL,label` / label + constant folds, unreachable code and `CALL` + `RET` -> `JP` | yes | yes | yes |
+| **block copy / fill idioms**: `for (i = 0; i < n; i++) d[i] = s[i];` -> `LDIR` (forward, so an overlapping copy has the loop's result; `n` may be 0, 8 or 16 bit), `d[i] = v` with a value that does not change -> `zz_memset` | yes | yes | yes |
+| **pointer walks**: `a[i]` in a counted loop becomes a pointer in BC / DE that is stepped (`INC DE`, `LD (DE),A`...) instead of `base + i * size` every round; the counter is left alone unless something reads it | | yes | yes |
+| **`DJNZ`**: a byte counter that only counts (no read in the body, dead at the exit) becomes `LD B,n ... DJNZ`; count-down `while (n--)` and count-up `i < n` shapes | | yes | yes |
+| **16 bit unsigned compare with a constant**: `SUB / SBC` chain on the carry instead of a `CALL` or a 16 bit subtract when only the carry is read (exhaustively checked over all 65536 values and every operator, `tests/cmp16.py`) | yes | yes | yes |
+| **loop inversion**: `JP L / body / L: test / Jncc body`; the entry jump is left out when the first test provably passes and nothing in the body reads A or the flags the test leaves | | | yes |
+| **`switch`** on a byte or a 16 bit int / enum: *dense* (range <= 128): one indexed jump (`SUB min / CP range / JP NC,default / ADD A,A ... JP (HL)` and a table of `DW`, about 88 T-states whichever case; holes go to `default`); *sparse*: binary search with `CP k / JP Z / JP C`. -O1 uses a table only when it is smaller than the compares (20 + 2 x range bytes against about 5 per case); -O2 needs >= 12 cases (>= 10 for 16 bits), -O3 >= 9 (>= 8); search: -O2 >= 12, -O3 >= 8 cases (bytes only). 16 bit sparse switches stay a chain. | table if smaller | table, search | table, search |
+| **small leaves are expanded**: a function that is one `return expr;` of at most 10 nodes without a call is expanded at its calls, constant arguments fold; the function itself stays (address taken, asm, calls from code at a lower level). Arguments with side effects are evaluated once and in order; a constant argument for a parameter narrower than the result is left to the call. | | | yes |
+| **16 bit counted loops**: `for (uint16_t i = c0; i < K; i++)` with constant `c0 <= K`, `K` in range, nothing but the step changing `i` (not assigned, `++`'d, address-taken or shadowed in the body) tests `i != K` instead; a 16 bit `x == K` / `x != K` against a constant is `LD A,lo / CP K&255 / JR NZ / LD A,hi / CP K>>8 / JR NZ` (23 T-states while the low bytes differ, the subtract needs 34). Exact unsigned semantics: `i` visits every value from `c0` to `K`. | | yes | yes |
+| **a pair that lives in HL** (pointer walks over structs, accumulators): inside a loop of straight code `LD L,E / LD H,D ... LD E,L / LD D,H` and `INC DE` next to `INC HL` cost nothing, HL is the pair and is moved with `INC HL` / `DEC HL` to the next field; two neighbouring bytes combined with `ADD` / `ADC` / `AND` / `OR` / `XOR` are read in place (`INC (HL) / LD A,(HL) / INC HL / ADD A,(HL) / LD (HL),A`, no temporary); a counter in C / D / E whose step is followed by pointer steps moves to B so that `DJNZ` can take it | | yes | yes |
+| **global scalars in a loop**: a global (not `volatile`, never `&`-taken, not named in an interrupt handler, in the functions the loop calls or in asm) that a `while` / `do` / `for` without calls, `return`, `goto`, labels or asm reads and writes is kept in a local for the loop and written back at the end (`big += i` in a loop is `ADD HL,BC`, not a load and a store per round). Interrupt handlers and other code only see the value after the loop: use `volatile` for anything they must see change. | | | yes |
+| **constant chains**: `ADD A,5 / ADD A,3` -> `ADD A,8`, `SUB` / `INC A` / `DEC A` mixed, `AND` / `OR` / `XOR` pairs with one constant, `INC HL` runs next to `LD DE,k / ADD HL,DE` -> one add or fewer `INC`s; only when the flags the longer form leaves are dead (the logic chains give the same flags either way). `CP n` of a register that is known to hold a constant decides the following `JR cc` at compile time. | yes | yes | yes |
+| **copies for constant arguments**: a call whose arguments are constants (`emit(1, x)`) gets a copy of the function (`emit_c1`) with the constant loaded at its start and the optimiser run again over it: the branches on the argument, the compares, shifts and loop bounds that depend on it fold away. A copy is made when the weighted T-states it saves (a call in a loop x8, loops inside the function x8) outweigh its bytes (>= 6 T-states per byte, >= 12 T-states per call, never larger than the original + 2 bytes), at most 4 per function, never for recursive functions, functions with `asm` blocks, interrupt / naked / bound ones. The generic function stays for calls with variable arguments; when every call went to a copy and nothing else names it, it is dropped. Measured: a function with three modes called from a loop, 44241 -> 31241 T-states, 342 -> 346 bytes. | | | yes |
+
+Measured (T-states, `tests/optbench.py`, `-O3` against the code of before these passes): `for (i < 64) buf[i] = v` 4822 -> about 1700, 16 byte copy 2894 -> about 400, a dense 12 case switch in a loop 15037 -> 10730 (the chain 8 N + 16 T-states per call, the table 88), a sparse 20 case switch 20787 -> 12547, a call of a small leaf 712 -> 363.
+**Profitability.** Two transformations only pay when the register allocation has room for what they add: a global kept in a local while a loop runs (-O3) and a pointer walk (-O2 and up). A function that has such transformations is built with all of them, with none and (2..4 of them) with one at a time, and the variant with the fewest loop weighted T-states wins (equal: fewer bytes, then the direct access). The estimate is made on the final code of the function, so the copy at the start, the write back after the loop, register moves, stack spills and reloads and a frame that appears are all in it; the weight is 8 per loop level (at most two levels). A promoted 16 bit global that has to be split into `C` and a stack slot, or a walking pointer that lives in the frame, is not done. Output of a program without such candidates is unchanged and built once, the others take 3 or more builds (a few milliseconds each).
+
+Not done: a switch on 16 bits with sparse cases is still a chain, no induction variable strength reduction beyond the pointer walk, the copies are made only for arguments that are constants at the call (not for a value that is constant on only some paths), and a copy's size counts once per call site that needs it.
 
 #### `#pragma optimize`: another level for part of the program
 
@@ -199,6 +354,57 @@ Not done (would need a register allocator): keeping loop counters / hot locals i
 from [MDLZ80Optimizer](https://github.com/santiontanon/mdlz80optimizer) by Santiago Ontanón (Apache License 2.0), whose
 `pbo-patterns.txt` was the checklist for what a Z80 peephole optimiser should know. zazy re-implements the relevant rules
 natively on its own instruction list, it does not use MDL's code or pattern files.
+
+## Memory report (`--map FILE`)
+
+`zazy --map prog.map -O2 prog.zz` writes (`--map -` prints) what the program takes, without opening the `.sym`:
+
+```
+;; zazy memory report of m.zz
+;; level -O2, --bare, globals at 0x8000
+
+== CODE: what the compiler emitted, in the order it is assembled (offsets count from the first function)
+   '+' after a size: the function has hand written asm of a size that is not known here
+
+  offset    bytes  frame  stack  function
+  0x0000      108      8     12  pu
+  0x006C       37      1      5  fib [recursive: the stack grows with the depth]
+  0x0091        7      7     11  leaf
+  0x0098        9      0      2  isr [interrupt]
+  0x00A1       43      0     14  main  (MAIN) [calls recursive code]
+  total code: 204 bytes
+  stack = worst case in bytes with the callees; library routines and interrupt pushes are not counted
+
+== RUNTIME ROUTINES linked in (built into the compiler)
+      142  @ZZ_DIV16x8
+       66  @ZZ_DIV8
+  total runtime: 208 bytes
+
+== VARIABLES
+  where                 size  name
+  __at 0x7000                  1  port
+  register IY                  2  fast
+  rom                          3  tab
+  .data +0  (0x8000)           1  counter
+  .bss +0  (0x8001)            8  big
+
+  .data 1 bytes (also kept as an image in ROM, copied at start up)   .bss 8 bytes
+  read only data 3 bytes,  0 string(s) 0 bytes
+  RAM used by globals: 0x8000 .. 0x8008
+
+== TOTALS
+  program image (code + runtime + ROM data + .data image + strings): about 416 bytes
+  RAM for globals: 9 bytes
+  stack: 14 bytes from main (library routines and interrupts come on top)
+```
+
+* **CODE**: the bytes of every emitted function (exact: the compiler knows the size of every instruction it writes and checks the offsets against the assembler, `tests/mapcheck.py`;
+  a `+` means hand written `asm { }` of a size it cannot see), the offset from the first function, the **frame** (bytes below `IX`) and the worst case **stack**
+  (frames + saved `IX` + return addresses along the deepest call chain; recursion is flagged, library routines and interrupts come on top).
+* **RUNTIME ROUTINES**: the multiply / divide / compare helpers linked in, with their size. The libraries you `INCLUDE` are listed by name (their sizes are in the assembler's `.sym`).
+* **VARIABLES**: where each global lives (`.data` initialised from a ROM image, `.bss` zeroed, `rom` for `const`, `__at` address, register), its size and, with `--data-base`, its address.
+  With the heap (the default) the globals are one block taken from it at start up, the report gives the size.
+* **TOTALS**: program image (code + runtime + ROM data + `.data` image + strings), RAM for globals, stack from `main`.
 
 ## Embedding zazy in a program (the emulator)
 
@@ -297,7 +503,7 @@ Two types, both done in software by `lib/MATH.z80` (pure Z80 asm in your dialect
    `int16_t`, 16 bit -> `uint16_t`. Comparisons, `/`, `%` and `>>` are never widened after the fact.
 2. **Comparisons and `!`, `&&`, `||` yield `uint8_t`** (0 or 1), not `int`; so `(a < b) << 8` is 0.
    Cast first when you need more: `(uint16_t)(a < b) << 8`.
-3. No `double`/`long` (floats are `float_16t` / `float_24t`), no `varargs`, no bit-fields, no `union`, no function returning a function pointer.
+3. No `double`/`long` (floats are `float_16t` / `float_24t`), no `varargs`, no function returning a function pointer. Bit-fields and unions have zazy's own layout (see "The language").
 4. Functions take **at most 3 register parameters** and cannot take or return a struct by value
    (pass a pointer). Struct assignment and `struct T a = b;` are fine (`LDIR`).
 5. Compound assignment whose target has side effects (`a[i++] += 2`) is rejected with an error.
@@ -313,7 +519,7 @@ Two types, both done in software by `lib/MATH.z80` (pure Z80 asm in your dialect
 ZAZY_ASM=/path/to/your/assembler make test      # default: the harness used while writing this
 ```
 
-* `tests/cases/*.zz` - 26 feature programs (functions, pointers, arrays, strings, structs, macros,
+* `tests/cases/*.zz` - 40 feature programs (functions, pointers, arrays, strings, structs, macros,
   control flow, compound ops, width rules, asm, long jumps, function pointers, interrupt handlers, float_24t / float_16t, math functions...). Expected output sits in `//> ` lines.
 * `tests/mulconst.py`, `tests/divconst.py` - `x * K`, `x / K`, `x % K` for hundreds of constants (`--all`: ~9500 multipliers) and variable operands, compared with Python.
 * `tests/floatlib.py` - every `lib/MATH.z80` routine on thousands of vectors against an exact Python model (`+ - * / sqrt`, conversions, compare, f16),
@@ -323,8 +529,12 @@ ZAZY_ASM=/path/to/your/assembler make test      # default: the harness used whil
   the stdin ring buffer / listener of your `KEYBOARD.z80` (wrap-around, full buffer, full event queue, type-ahead, the keyboard interrupt handler).
 * `tests/fuzzflow.py` - random programs with loops, `if`, `switch`, calls, arrays and pointers; the output at `-O0` to `-O3` must be identical (no model needed).
 * `tests/divmul16.py` - signed / unsigned 16 bit `*` `/` `%` on variables against Python at every level; `tests/divconst.py` / `tests/mulconst.py` honour `ZAZY_OPT="-O1"` (`-O2`, `-O3`).
+* `tests/regvar.py` - `#pragma reg`: the refused registers / uses with their messages and the code that comes out; the runs are `tests/cases/29..32_regvar_*.zz` and `38_regvar_shadow.zz`, and `tests/fuzz.py --reg [--shadow]` / `tests/fuzzflow.py --reg` check that variables in IY / IYL / IYH / BC' / B' ... give the results of the same program with variables in RAM.
+* `tests/volatile.py` - every access of a `volatile` object is in the code, in order, at `-O0` ... `-O3`, while the same accesses of a plain object are optimised. `tests/features.py` - what `inline`, `static`, `#pragma used`, `union`, designated initializers, bit-fields and `--map` write or refuse. `tests/mapcheck.py` - the offsets of `--map` against the symbols of the assembler, on every program of `tests/cases`. `tests/cases/33..39` run the features (`{expr}` in asm, register indexing, multi-declaration `for`, union / designated, bit-fields, shadow registers, `inline` against the same program without the keyword).
+* `tests/forward.py` - values are tracked across forward branches (`if (size == 0) return 0; return size;` compiles to `LD A,H / OR L / RET NZ / LD HL,0 / RET`, no frame, no copy).
+* `tests/clobber.py`, `tests/regalloc.py`, `tests/loops.py`, `tests/cmp16.py`, `tests/switch.py`, `tests/autoinline.py`, `tests/promote.py`, `tests/clone.py` - the clobber analysis, pair allocation, loop passes (pointer walks, `DJNZ`, `LDIR` / fill idioms and what must be left alone), the 16 bit compare over every input, jump tables / binary search and leaf expansion; each program must print what `-O0` prints. `tests/fuzzclob.py`, `tests/fuzzcall.py`, `tests/fuzzptr.py`, `tests/fuzzclone.py` are random programs aimed at those passes.
 * `tests/regions.py` - footprint and speed of `tests/regions/demo.zz` as `-O0` ... `-O3` and as a mixed build with `#pragma optimize`; the output must be identical.
-* `tests/opt.py [--table]` - every case at `-O0` / `-O1` / `-O2` / `-O3` must print the same, dead function removal and the `used` marker (`tests/opt/*.zz`), a sweep of `if` bodies across the `JR` limit; `tests/run.py -O1|-O2` and `tests/fuzz.py -O1|-O2` run the normal suites optimised.
+* `tests/opt.py [--table]` - every case at `-O0` / `-O1` / `-O2` / `-O3` must print the same, dead function removal and `#pragma used` (`tests/opt/*.zz`), a sweep of `if` bodies across the `JR` limit; `tests/run.py -O1|-O2` and `tests/fuzz.py -O1|-O2` run the normal suites optimised.
 * `tests/bench.py` - cycle table of every math routine (`tools/z80bench`: T-states, min / avg / max, results checked against C).
 * `tests/fuzz.py` - random expression programs (16 bit, and `--w8` for 8 bit) compared with a Python
   model of the width rules. Several thousand expressions pass.

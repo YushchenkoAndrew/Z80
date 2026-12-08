@@ -1,0 +1,70 @@
+//! --heap
+#include "inc/print.zh"
+#pragma define MINIT
+#pragma define MALLOC
+#pragma define FREE
+#include "asm/intr.z80"
+#include "asm/MALLOC.z80"
+// Header (4 bytes, before the data): word +0 = next, word +2 = used (bit 15) | size (bits 13..0). No globals, so the first block is at 0x8000.
+//> 32772
+//> 32784
+//> 32796
+//> 12
+//> 128
+//> 32780
+//> 32776
+//> 8
+//> 20
+//> 32792
+//> 32772
+//> 32788
+//> 32808
+//> 16379
+//> 0
+//> 32772
+//> 49147
+//> 0
+//> 0
+//> 0
+//> 32772
+//> 49147
+//> 0
+extern void minit() asm("@MINIT");
+void main() {
+  minit();                                           // no globals, so the compiler does not call @MINIT itself
+  uint8_t* a = (uint8_t*)malloc(8);
+  uint8_t* b = (uint8_t*)malloc(8);
+  uint8_t* c = (uint8_t*)malloc(8);
+  pu((uint16_t)a);                                   // 0x8004: the data starts right behind the header of the first block
+  pu((uint16_t)b);                                   // 0x8004 + 8 + 4 (header of b) = 0x8010
+  pu((uint16_t)c);                                   // 0x801C
+  uint8_t* h = (uint8_t*)0x8000;                     // the header of the first block, byte by byte
+  pu(h[0]);                                          // next low  = 0x0C
+  pu(h[3]);                                          // used = 1 (0x80), size high byte = 0
+  pu(*(uint16_t*)0x8000);                            // next = 0x800C
+  pu(*(uint16_t*)0x8002);                            // 0x8000 | 8 = 0x8008
+  free(b);
+  pu(*(uint16_t*)0x800E);                            // header of b: free, size 8
+  free(a);                                           // a and b are free and touch: one block, 8 + 4 + 8 = 20 bytes
+  pu(*(uint16_t*)0x8002);
+  pu(*(uint16_t*)0x8000);                            // next = the header of c = 0x8018
+  uint8_t* a2 = (uint8_t*)malloc(20);                // the whole block, nothing is left for a header
+  pu((uint16_t)a2);
+  pu(*(uint16_t*)0x8002);                            // 0x8000 | 20 = 0x8014
+  free(a2);
+  uint8_t* p = (uint8_t*)malloc(100);                // does not fit into the 20 bytes: first fit, the tail
+  pu((uint16_t)p);
+  free(p); free(c); free(a2);                         // free(a2) twice is ignored
+  pu(*(uint16_t*)0x8002);                            // everything is one block again: 0x3FFB bytes, free
+  pu(*(uint16_t*)0x8000);                            // the last one: next = 0
+  uint8_t* all = (uint8_t*)malloc(16379);
+  pu((uint16_t)all);
+  pu(*(uint16_t*)0x8002);                            // 0x8000 | 0x3FFB
+  pu((uint16_t)malloc(1));                           // the heap is full
+  free(all);
+  pu((uint16_t)malloc(16380));                       // one byte more than the heap holds
+  pu((uint16_t)malloc(32768));                       // bit 15 set: not a size, fails as well
+  pu((uint16_t)malloc(16379));                       // the whole heap again
+  pu(*(uint16_t*)0x8002);                            // 0x8000 | 0x3FFB
+  pu(*(uint16_t*)0x8000);                            // nothing was split off: next = 0
+}

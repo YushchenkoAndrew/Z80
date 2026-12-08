@@ -1,0 +1,95 @@
+#include "inc/print.zh"
+//> 6
+//> 1
+//> 5
+//> 17
+//> 1
+//> 9
+//> 65534
+//> 700
+//> 65531
+//> 99
+//> 6
+//> 21
+//> 165
+//> 5
+//> 10
+//> 2
+//> 0
+//> 0
+//> 7
+//> 65533
+//> 513
+//> 20
+//> 1
+//> 7
+//> 31
+//> 1
+//> 31
+//> 65532
+//> 65533
+//> 0
+//> 15
+//> 3
+//> 4
+//> 1
+//> 5
+//> 928
+//> 929
+//> 930
+//> 160
+//> 65504
+//> 31
+//> 65504
+//> 12
+//> 12
+//> 1
+//> 0
+//> 17
+//> 4
+//> 9
+//> 1
+//> 60
+//> 3
+//> 1
+//> 27
+//> 6
+//> 24
+//> 17
+//> 5
+// bit-fields: `type name : width;` packed from the lowest bit into a unit of the declared type, no straddling of units;
+// reads are shift + mask (sign extended for a signed type), writes read-modify-write the unit.
+struct F { uint8_t a : 3; uint8_t b : 5; uint8_t c : 1; uint8_t : 2; uint8_t d : 4; int8_t s : 3; uint16_t w : 10; int16_t t : 6; uint8_t last; };
+struct G { uint8_t a : 3; uint8_t b : 5; };
+union UB { uint8_t raw; struct { uint8_t lo : 4; uint8_t hi : 4; }; };
+struct F gf = { .a = 5, .b = 17, .c = 1, .d = 9, .s = -2, .w = 700, .t = -5, .last = 99 };
+struct G gg = { 6, 21 };
+union UB gub = { .raw = 0xA5 };
+struct F gg2;
+
+void main() {
+  struct F f = { .a = 2, .d = 7, .s = -3, .w = 513, .t = 20, .last = 1 };
+  pu(sizeof(struct F)); pu(sizeof(struct G));
+  pu(gf.a); pu(gf.b); pu(gf.c); pu(gf.d); pu((uint16_t)gf.s); pu(gf.w); pu((uint16_t)gf.t); pu(gf.last);
+  pu(gg.a); pu(gg.b);
+  pu(gub.raw); pu(gub.lo); pu(gub.hi);
+  pu(f.a); pu(f.b); pu(f.c); pu(f.d); pu((uint16_t)f.s); pu(f.w); pu(f.t); pu(f.last);
+  f.a = 7; f.b = 31; pu(f.a); pu(f.b);
+  f.a = 9; pu(f.a); pu(f.b);               // truncated to 3 bits
+  f.s = 3; f.s += 1; pu((uint16_t)f.s);    // 4 does not fit 3 signed bits: -4
+  f.s = -4; f.s++; pu((uint16_t)f.s);      // -3
+  f.d = 15; f.d++; pu(f.d);                // wraps to 0
+  f.d = 0; f.d--; pu(f.d);                 // 15
+  uint8_t old = f.a; f.a = 3; uint8_t x = f.a++; pu(x); pu(f.a); pu(old);
+  uint8_t y = ++f.a; pu(y);
+  f.w = 1000; f.w -= 24; f.w <<= 1; pu(f.w); f.w |= 1; pu(f.w); f.w ^= 3; pu(f.w); f.w &= 0xF0; pu(f.w);
+  f.t = -32; pu(f.t); f.t = 31; pu(f.t); f.t++; pu(f.t);
+  uint8_t k = (f.b = 12); pu(k); pu(f.b);
+  struct F *p = &gf; p->a = 1; p->c = 0; pu(p->a); pu(p->c); pu(p->b);
+  struct F arr[2]; arr[1].a = 4; arr[1].b = 9; uint8_t i = 1; arr[i].c = 1; pu(arr[1].a); pu(arr[1].b); pu(arr[i].c);
+  gub.hi = 3; gub.lo = 12; pu(gub.raw); pu(gub.hi);
+  if (gf.b == 17 && gf.a == 1) pu(1); else pu(0);
+  for (uint8_t q = 0; q < 3; q++) gg.b += 2; pu(gg.b); pu(gg.a);
+  pu(f.b * 2); pu(f.a + f.b);
+  gg2.last = 5; pu(gg2.last);
+}

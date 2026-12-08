@@ -1,0 +1,64 @@
+//! --heap
+//> 0
+//> 0
+//> 0
+//> 0
+//> 0
+// 600 random malloc / free calls on MEMORY.z80 with a check of the whole chain after every call: next = blk + 4 + size, the chain ends at 0xBFFF,
+// no two free blocks touch, every used block (but the globals) has an owner (a freed block that kept bit 15 would have none), every live pointer is in a used block.
+// printed: errors, malloc results without bit 15, overwritten data, first failing call, its error code
+#include "inc/print.zh"
+#include "asm/intr.z80"
+#include "asm/MEMORY.z80"
+
+uint16_t slot[12];
+uint16_t rng = 0xACE1;
+uint16_t rnd() { rng = (rng >> 1) ^ ((rng & 1) ? 0xB400 : 0); rng = (rng >> 1) ^ ((rng & 1) ? 0xB400 : 0); return rng; }
+uint8_t errs; uint16_t first; uint8_t code; uint8_t dataBad;
+uint8_t freeBitsBad;       // a block freed by free() whose bit 15 was not 0 right afterwards
+uint8_t usedBitsBad;       // a block returned by malloc() whose bit 15 was not 1
+
+// walks the chain: every block's next = blk + 4 + size, the chain ends exactly at 0xBFFF, no two free blocks touch
+uint8_t chainOk() {
+  uint16_t b = 0x8000;
+  uint8_t prevFree = 0;
+  while (1) {
+    uint16_t next = *(uint16_t*)b;
+    uint8_t hi = *(uint8_t*)(b + 3);
+    uint16_t size = (uint16_t)(hi & 0x7F) * 256 + *(uint8_t*)(b + 2);
+    uint8_t used = hi >> 7;
+    if (used) { uint8_t owned = b == 0x8000; for (uint8_t q = 0; q < 12; q++) if (slot[q] == b + 4) owned = 1; if (!owned) return 4; }   // a used block nobody owns: a freed block whose bit 15 stayed 1
+    if (!used && prevFree) return 1;
+    prevFree = !used;
+    uint16_t end = b + 4 + size;
+    if (next == 0) { if (end != 0xBFFF) return 2; return 0; }
+    if (next != end) return 3;
+    b = next;
+  }
+}
+uint8_t liveOk() {                       // every live pointer is the data of a used block
+  for (uint8_t q = 0; q < 12; q++) { uint16_t p = slot[q]; if (!p) continue; if (!(*(uint8_t*)(p - 1) & 0x80)) return 5; if (*(uint16_t*)(p - 4) == 0 && 0) return 6; }
+  return 0;
+}
+void main() {
+
+  uint16_t n = 0;
+  for (uint16_t k = 0; k < 600; k++) {
+    uint8_t s = rnd() % 12;
+    if (slot[s] == 0) {
+      uint16_t sz = rnd() % 700 + 1;
+      if ((rnd() & 15) == 0) sz = rnd() % 9000 + 1;
+      uint16_t p = (uint16_t)malloc(sz);
+      slot[s] = p;
+      if (p) { if ((*(uint8_t*)(p - 1) & 0x80) == 0) usedBitsBad++; *(uint8_t*)p = s; }
+    } else {
+      uint16_t p = slot[s];
+      if (*(uint8_t*)p != s) dataBad++;           // the data of a live block was overwritten
+      free(p);
+      slot[s] = 0;
+      if (*(uint8_t*)(p - 1) & 0x80) freeBitsBad++;     // collapse may have merged it into the block before: then p-1 is data, check by walking instead
+    }
+    { uint8_t c = chainOk(); if (!c) c = liveOk(); if (c) { errs++; if (!first) { first = k + 1; code = c; } } }
+  }
+  pu(errs); pu(usedBitsBad); pu(dataBad); pu(first); pu(code);
+}

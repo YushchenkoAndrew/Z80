@@ -17,7 +17,10 @@ struct Ins {
   bool isLong = false;     // BRANCH: JP instead of JR
   uint32_t uses = 0;       // CALL / RST: registers the callee reads (bit 0 A, 1 B, 2 C, 3 D, 4 E, 5 H, 6 L), valid when usesKnown
   bool usesKnown = false;  //   false = assume it reads all of them
+  uint32_t clob = 0;       // CALL / RST / JP (tail call): registers the callee may destroy (same bits, bit 13 = IY), valid when clobKnown
+  bool clobKnown = false;  //   false = assume it destroys all of them
   int8_t lvl = -1;         // `#pragma optimize` level of the statement it came from, -1 = the level of the function
+  bool vol = false;        // part of an access to a `volatile` object: never removed, merged, reordered or answered from a register
 };
 
 namespace InsUtil {
@@ -28,6 +31,7 @@ inline bool isReg8(const std::string& s) {
 inline bool isReg16(const std::string& s) {
   return s == "BC" || s == "DE" || s == "HL" || s == "SP" || s == "AF" || s == "IX" || s == "IY";
 }
+inline bool isHalf(const std::string& s) { return s == "IXH" || s == "IXL" || s == "IYH" || s == "IYL"; }     // undocumented halves of IX / IY
 inline bool isIdx(const std::string& s) { return s.size() > 4 && s[0] == '(' && (s.compare(1, 2, "IX") == 0 || s.compare(1, 2, "IY") == 0); }
 inline bool isMem(const std::string& s) { return s.size() >= 2 && s[0] == '(' && s.back() == ')'; }
 inline bool isRegInd(const std::string& s) { return s == "(HL)" || s == "(BC)" || s == "(DE)" || s == "(SP)" || s == "(C)"; }
@@ -40,6 +44,8 @@ inline int size(const std::string& op, const std::string& a, const std::string& 
   if (o == "RETI" || o == "RETN" || o == "NEG" || o == "LDIR" || o == "LDDR" || o == "LDI" || o == "LDD" || o == "CPIR" || o == "CPDR" ||
       o == "RLD" || o == "RRD" || o == "INIR" || o == "OTIR") return 2;
   if (o == "RST") return 1;
+  if (o == "DB") { int n = 1; for (char ch : a) if (ch == ',') n++; return n; }
+  if (o == "DW") { int n = 1; for (char ch : a) if (ch == ',') n++; return 2 * n; }        // a table of addresses (switch)          // a list of bytes (the undocumented IYH / IYL opcodes)
   if (o == "EX") return (a == "DE" || a == "(SP)" || a == "AF") && !isIdx(b) ? 1 : -1;
   if (o == "PUSH" || o == "POP") return (a == "IX" || a == "IY") ? 2 : 1;
   if (o == "CALL") return 3;
@@ -50,7 +56,7 @@ inline int size(const std::string& op, const std::string& a, const std::string& 
   if (o == "BIT" || o == "SET" || o == "RES") return isIdx(b) ? 4 : 2;
   if (o == "INC" || o == "DEC") {
     if (isIdx(a)) return 3;
-    if (a == "IX" || a == "IY") return 2;
+    if (a == "IX" || a == "IY" || isHalf(a)) return 2;
     return 1;
   }
   if (o == "ADD" || o == "ADC" || o == "SBC") {
@@ -70,8 +76,10 @@ inline int size(const std::string& op, const std::string& a, const std::string& 
   }
   if (o == "LD") {
     // 8 bit
+    if (isHalf(a)) return isReg8(b) || isHalf(b) ? 2 : 3;               // LD IYL,A  /  LD IYL,n
     if (isReg8(a) || a == "(HL)" || a == "(BC)" || a == "(DE)") {
       if (isReg8(b) || b == "(HL)" || b == "(BC)" || b == "(DE)") return 1;
+      if (isHalf(b)) return 2;
       if (isIdx(b)) return 3;
       if (isMem(b)) return 3;                        // LD A,(nn)
       return 2;                                      // LD r,n  LD (HL),n
@@ -89,6 +97,54 @@ inline int size(const std::string& op, const std::string& a, const std::string& 
     return -1;
   }
   return -1;
+}
+
+// bytes that one line of assembler text produces (for the --map report); `known` turns false for what it cannot tell (macros, DS ...)
+inline int estimate(std::string line, bool& known) {
+  // strip the comment (a ; outside of quotes) and the label
+  { bool q = false; char qc = 0;
+    for (size_t i = 0; i < line.size(); i++) {
+      char c = line[i];
+      if (q) { if (c == qc) q = false; }
+      else if (c == '"' || c == '\'') { q = true; qc = c; }
+      else if (c == ';') { line.erase(i); break; }
+    } }
+  auto trim = [](std::string s) { size_t a = s.find_first_not_of(" \t\r"), b = s.find_last_not_of(" \t\r"); return a == std::string::npos ? std::string() : s.substr(a, b - a + 1); };
+  line = trim(line);
+  if (line.empty()) return 0;
+  { size_t c = line.find(':'), sp = line.find_first_of(" \t\"'");
+    if (c != std::string::npos && (sp == std::string::npos || c < sp)) line = trim(line.substr(c + 1)); }
+  if (line.empty()) return 0;
+  size_t sp = line.find_first_of(" \t");
+  std::string op = line.substr(0, sp), rest = sp == std::string::npos ? "" : trim(line.substr(sp));
+  for (auto& ch : op) ch = (char)toupper((unsigned char)ch);
+  { std::string up = rest; for (auto& ch : up) ch = (char)toupper((unsigned char)ch); if (up.compare(0, 4, "EQU ") == 0) return 0; }
+  if (op == "ORG" || op == "INCLUDE" || op == "DEFINE" || op == "IFDEF" || op == "IFNDEF" || op == "ENDIF" || op == "ELSE" || op == "PROC") return 0;
+  // split the operands at the commas outside quotes
+  std::vector<std::string> ops;
+  { std::string cur; bool q = false; char qc = 0;
+    for (char c : rest) {
+      if (q) { cur += c; if (c == qc) q = false; }
+      else if (c == '"' || c == '\'') { q = true; qc = c; cur += c; }
+      else if (c == ',') { ops.push_back(trim(cur)); cur.clear(); }
+      else cur += c;
+    }
+    if (!trim(cur).empty() || !ops.empty()) ops.push_back(trim(cur)); }
+  if (op == "DB" || op == "DEFB" || op == "DW" || op == "DEFW") {
+    const int w = (op == "DB" || op == "DEFB") ? 1 : 2;
+    int n = 0;
+    for (auto& o : ops) n += (w == 1 && o.size() >= 2 && (o[0] == '"')) ? (int)o.size() - 2 : w;
+    return n;
+  }
+  if (op == "JR") return 2;
+  if (op == "DJNZ") return 2;
+  if (op == "RET") return 1;
+  if (op == "JP") return (ops.size() == 1 && ops[0] == "(HL)") ? 1 : 3;
+  if (op == "RST") return 1;
+  std::string a = ops.size() > 0 ? ops[0] : "", b = ops.size() > 1 ? ops[1] : "";
+  int s = size(op, a, b);
+  if (s < 0) { known = false; return 0; }
+  return s;
 }
 
 // can this condition be used with JR
@@ -112,10 +168,12 @@ inline void peephole(std::vector<Ins>& v) {
 
       if (dead) {
         if (c.kind == Ins::LABEL || c.kind == Ins::RAW) dead = false;
+        else if (c.kind == Ins::NORMAL && c.op == "DW") { o.push_back(c); continue; }           // the table behind `JP (HL)`
         else { changed = true; continue; }
       }
 
-      if (c.kind == Ins::NORMAL) {
+      const bool anyVol = c.vol || (i + 1 < v.size() && v[i + 1].vol) || (i + 2 < v.size() && v[i + 2].vol);
+      if (c.kind == Ins::NORMAL && !anyVol) {
         // PUSH r / POP r
         if (c.op == "PUSH" && i + 1 < v.size() && v[i + 1].kind == Ins::NORMAL && v[i + 1].op == "POP" && v[i + 1].a == c.a) { i++; changed = true; continue; }
         // EX DE,HL twice
@@ -178,7 +236,8 @@ inline void peephole(std::vector<Ins>& v) {
     for (auto& c : o) if (c.kind == Ins::BRANCH) used.insert(c.b);
     for (auto& c : o) if (c.kind == Ins::NORMAL || c.kind == Ins::RAW) {
       // labels referenced as data (LD HL,label) must stay
-      for (const std::string* s : {&c.a, &c.b}) {
+      for (const std::string* s : {&c.a, &c.b, &c.op}) {                   // (c.op is the text of a RAW line)
+        if (s == &c.op && c.kind != Ins::RAW) continue;
         size_t p = 0;
         while ((p = s->find("@", p)) != std::string::npos) {
           size_t e = p + 1;
@@ -187,7 +246,6 @@ inline void peephole(std::vector<Ins>& v) {
           p = e;
         }
       }
-      if (c.kind == Ins::RAW) used.insert("*");
     }
     if (!used.count("*")) {
       std::vector<Ins> o2;

@@ -1,0 +1,37 @@
+#include "inc/print.zh"
+//> 1
+//> 1
+//> 4
+//> 1
+//> 9
+// A handler that changes a variable in IYL: the change stays (it is not "restored" like the registers the handler borrows), the
+// registers it needs for itself (BC, DE, HL) come back, and IY is not on its save list at all.
+uint16_t rbc, rde, rhl;
+#pragma reg IYL
+uint8_t ticks;
+uint8_t seen;
+interrupt void tick() { ticks += 2; seen = ticks; }
+interrupt void busy() {
+  uint8_t buf[3];
+  for (uint8_t i = 0; i < 3; i++) buf[i] = i * 2;
+  ticks += buf[2] - 3;                                      // + 1
+}
+void main() {
+  ticks = 1;
+  asm {
+    LD BC, 0x2222
+    LD DE, 0x3333
+    LD HL, 0x4444
+    CALL {tick}
+    LD ({rbc}), BC
+    LD ({rde}), DE
+    LD ({rhl}), HL
+  }
+  pu(rbc == 0x2222 && rde == 0x3333 && rhl == 0x4444);
+  pu(ticks == 3);
+  asm { CALL {busy} }
+  pu(ticks);                                                // 3 + 1
+  pu(seen == 3);
+  ticks = 9;
+  pu(ticks);
+}

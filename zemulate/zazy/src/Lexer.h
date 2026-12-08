@@ -219,6 +219,11 @@ private:
         continue;
       }
 
+      if (c == '\'') {                       // 'c' character literal: `LD A, '{'`
+        const size_t e = Utils::AsmSkip(src, (size_t)nCurr - 1);
+        if (e > (size_t)nCurr - 1) { text += c; while ((size_t)nCurr < e) text += advance(); continue; }
+      }
+
       if (c == '{') depth++;
       if (c == '}' && --depth == 0) {
         return std::make_shared<Token>(Token(TokenT::ASM_BLOCK, "asm", text, col, line));

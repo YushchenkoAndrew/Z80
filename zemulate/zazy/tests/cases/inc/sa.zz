@@ -1,0 +1,8 @@
+// file A: its statics are private
+static uint8_t counter;
+static uint8_t helper(uint8_t x) { return x + 1; }
+static uint8_t tick() { static uint8_t n; n++; return n; }          // a static local of a static function
+uint8_t shared(uint8_t x) { return x + 100; }                        // a program wide function ...
+static uint8_t twice(uint8_t x) { return x * 2; }
+inline uint8_t viaInline(uint8_t x) { return twice(x); }             // an inline body that names a static of this file: stays a call when expanded elsewhere
+uint8_t pubA(uint8_t x) { counter++; return helper(x) + counter + tick() * 10; }

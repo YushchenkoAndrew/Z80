@@ -7,6 +7,7 @@
 // * OUT (0x00),A appends the byte to stdout, so a program can "print" through RST 0x10
 // * HALT ends the run; the exit code is 0 for HALT, 3 when max_steps ran out
 // * `--dump ADDR,LEN` prints LEN bytes from ADDR as hex on stderr after the run
+// * the undocumented IXH / IXL / IYH / IYL (DD / FD prefix on an instruction without a memory operand) are emulated
 // * documented flags only (the undocumented X/Y bits are not emulated)
 #include <cstdint>
 #include <cstdio>
@@ -52,17 +53,20 @@ struct Z80 {
   int8_t disp = 0;
 
   uint16_t hlAddr() { return idx ? (uint16_t)(*idx + disp) : HL(); }
+  bool halves = false;                // DD / FD prefix on an instruction without a memory operand: codes 4 / 5 are IXH / IXL (IYH / IYL)
 
   uint8_t getR(int r) {
     switch (r) {
       case 0: return B; case 1: return C; case 2: return D; case 3: return E;
-      case 4: return H; case 5: return L; case 6: return rd(hlAddr()); default: return A;
+      case 4: return halves ? (uint8_t)(*idx >> 8) : H; case 5: return halves ? (uint8_t)*idx : L; case 6: return rd(hlAddr()); default: return A;
     }
   }
   void setR(int r, uint8_t v) {
     switch (r) {
       case 0: B = v; break; case 1: C = v; break; case 2: D = v; break; case 3: E = v; break;
-      case 4: H = v; break; case 5: L = v; break; case 6: wr(hlAddr(), v); break; default: A = v;
+      case 4: if (halves) *idx = (*idx & 0x00FF) | (v << 8); else H = v; break;
+      case 5: if (halves) *idx = (*idx & 0xFF00) | v; else L = v; break;
+      case 6: wr(hlAddr(), v); break; default: A = v;
     }
   }
   // 16 bit register pairs: 0 BC 1 DE 2 HL (or IX/IY) 3 SP
@@ -199,7 +203,7 @@ struct Z80 {
   // ---- one instruction
   void step() {
     steps++;
-    idx = nullptr;
+    idx = nullptr; halves = false;
     uint8_t op = fetch();
     bool prefixed = false;
     if (op == 0xDD || op == 0xFD) {
@@ -211,6 +215,7 @@ struct Z80 {
       bool usesMem = (op & 0xC7) == 0x46 || (op & 0xF8) == 0x70 || op == 0x36 || op == 0x34 || op == 0x35 ||
                      ((op & 0xC0) == 0x80 && (op & 7) == 6) || ((op & 0xC0) == 0x40 && ((op & 7) == 6 || ((op >> 3) & 7) == 6));
       if (usesMem) disp = (int8_t)fetch();
+      halves = !usesMem;
       prefixed = true;
     }
     tstates += tBase(op, prefixed);

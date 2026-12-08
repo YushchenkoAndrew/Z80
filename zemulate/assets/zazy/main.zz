@@ -2,6 +2,8 @@
 #pragma asm ALLOWED_INTERRUPTS EQU IM_KEYBOARD
 
 
+uint8_t test = 0;
+
 void setup() {
   lcd_init(); puts("test2");
 
@@ -15,15 +17,20 @@ void setup() {
   struct Inode* const ind = inode(alloc_inode());
   ind->mode = FS_TYPE_FILE; ind->size = 0; ind->direct = ind->indirect = 0;
 
-  // alloc_inode();
-
   dir_add(dir, ind, "test");
+
+  test++;
 
   // hex_display(ind);
   // hex_display(dir->direct);
-  hex_display((uint8_t)dir_find(dir, "test"));
+
+  
+  hex_display((uint8_t)namei(dir, "/test"));
 }
 
 void main() {
+  test = inb(0);
+  outb(0, test);
+
   // hex_display((uint8_t)dir_find("test"));
 }

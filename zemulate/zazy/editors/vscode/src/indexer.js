@@ -7,10 +7,10 @@
  */
 
 const BUILTIN_TYPES = new Set(['void', 'uint8_t', 'int8_t', 'uint16_t', 'int16_t', 'float_16t', 'float_24t', 'char', 'short', 'int']);
-const QUALIFIERS = new Set(['static', 'extern', 'const', 'typedef', 'auto', 'naked', 'interrupt', 'used']);
+const QUALIFIERS = new Set(['static', 'extern', 'const', 'typedef', 'auto', 'naked', 'interrupt', 'volatile', 'inline']);
 const KEYWORDS = new Set([
   'if', 'else', 'while', 'do', 'for', 'switch', 'case', 'default', 'break', 'continue', 'return', 'goto', 'sizeof',
-  'struct', 'enum', 'asm', '__at', ...BUILTIN_TYPES, ...QUALIFIERS,
+  'struct', 'union', 'enum', 'asm', '__at', ...BUILTIN_TYPES, ...QUALIFIERS,
 ]);
 
 // ------------------------------------------------------------------------------------------- tokenizer
@@ -210,7 +210,7 @@ function indexSource(text, knownTypedefs = new Set()) {
   function isTypeStart(k) {
     if (!isId(k)) return false;
     const v = toks[k].v;
-    return BUILTIN_TYPES.has(v) || QUALIFIERS.has(v) || v === 'struct' || v === 'enum' || (typedefs.has(v) && !(isOp(k + 1, '(') ));
+    return BUILTIN_TYPES.has(v) || QUALIFIERS.has(v) || v === 'struct' || v === 'union' || v === 'enum' || (typedefs.has(v) && !(isOp(k + 1, '(') ));
   }
 
   function mk(kind, tok, extra) {
@@ -228,7 +228,7 @@ function indexSource(text, knownTypedefs = new Set()) {
     if (!isId(k)) return -1;
     const t = toks[k].v;
 
-    if (t === 'struct' || t === 'enum') {
+    if (t === 'struct' || t === 'union' || t === 'enum') {
       typeParts.push(...quals.filter(q => q === 'const'), t);
       k++;
       let tag = null;
@@ -239,10 +239,10 @@ function indexSource(text, knownTypedefs = new Set()) {
       if (isOp(k, '{')) {
         const close = matching(k, '{', '}');
         const key = tag || ('<anon@' + toks[k].line + '>');
-        if (t === 'struct') {
+        if (t === 'struct' || t === 'union') {
           structs[key] = { fields: [], tag: key };
           const tagTok = ctx._tagTok;
-          if (tag && tagTok) symbols.push(mk('struct', tagTok, { detail: 'struct ' + tag, doc: docAbove(lines, tagTok.line), global: ctx.global !== false, endLine: toks[close].line }));
+          if (tag && tagTok) symbols.push(mk('struct', tagTok, { detail: t + ' ' + tag, doc: docAbove(lines, tagTok.line), global: ctx.global !== false, endLine: toks[close].line }));
           let m = k + 1;
           while (m < close) {
             const e = declaration(m, { member: true, owner: key, global: false });
@@ -271,7 +271,7 @@ function indexSource(text, knownTypedefs = new Set()) {
         k = close + 1;
         ctx._tagTok = null;
       }
-      if (t === 'struct' && tag) structKey = structKey || tag;
+      if ((t === 'struct' || t === 'union') && tag) structKey = structKey || tag;
     } else if (BUILTIN_TYPES.has(t) || typedefs.has(t)) {
       typeParts.push(...quals.filter(q => q === 'const'), t);
       k++;
@@ -285,8 +285,11 @@ function indexSource(text, knownTypedefs = new Set()) {
     const isStatic = quals.includes('static');
     const baseType = joinType(typeParts);
 
-    // `struct X;`  `enum { A, B };`
-    if (isOp(k, ';')) return k + 1;
+    // `struct X;`  `enum { A, B };`  `union { uint8_t lo; uint16_t w; };` (unnamed, inside a struct: its fields are the struct's)
+    if (isOp(k, ';')) {
+      if (ctx.member && structKey && structKey.startsWith('<anon@') && structs[structKey] && structs[ctx.owner]) structs[ctx.owner].fields.push(...structs[structKey].fields);
+      return k + 1;
+    }
 
     // declarators
     for (;;) {
@@ -350,6 +353,9 @@ function indexSource(text, knownTypedefs = new Set()) {
       const typeNoArr = type;
       type += arr;
       const shown = (name) => (fnPtr ? type.replace(' (*)', ' (*' + name + ')') : typeNoArr + ' ' + name + arr);
+
+      // bit-field width: `uint8_t flag : 3;`
+      if (ctx.member && isOp(k, ':')) { k++; while (k < N && !isOp(k, ',') && !isOp(k, ';') && !isOp(k, '}')) k++; }
 
       // __at(addr)
       let addr = null;
@@ -499,8 +505,21 @@ function indexSource(text, knownTypedefs = new Set()) {
     i++;
   }
 
+  registerVars();
   const opt = optimizeScopes();
   return { symbols, includes, structs, aliases, typedefs, tokens: toks, directives, lineCount: lines.length, optScopes: opt.scopes, optFunctions: opt.functions };
+
+  /** `#pragma reg IY` in front of a global variable: the variable lives in that register (no RAM) */
+  function registerVars() {
+    for (const d of directives) {
+      const m = /^#\s*pragma\s+reg\s+(\w+)/i.exec(d.text);
+      if (!m) continue;
+      const v = symbols.filter(x => x.kind === 'variable' && x.global && x.line >= d.line).sort((a, b) => a.line - b.line || a.col - b.col)[0];
+      if (!v) continue;
+      v.reg = m[1].toUpperCase(); v.regLine = d.line;
+      v.detail = '#pragma reg ' + v.reg + '\n' + v.detail;
+    }
+  }
 
   /**
    * `#pragma optimize O2` in front of a function (or, inside a body, in front of a statement) is for that one function / statement,

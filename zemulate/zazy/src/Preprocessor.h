@@ -14,6 +14,8 @@ namespace Zazy {
  *   #include "x.z80"                (not read: remembered and emitted as INCLUDE in the asm output)
  *   #pragma define NAME             emitted as `DEFINE NAME` in the asm output, in source order with the asm #includes
  *                                   (so it can switch on an IFDEF block of a library included right after it)
+ *   #pragma reg IY|IYH|IYL|BC'|...   the next global variable lives in that register (no RAM)
+ *   #pragma used                     the next function is never removed as unused (-O1 and up)
  *   #pragma asm LINE                one verbatim asm line (`ALLOWED_INTERRUPTS EQU IM_KEYBOARD`), same place and order
  *   #define NAME body               object like macro
  *   #define NAME(a, b, ...) body    function like macro, with `#a`, `a ## b` and __VA_ARGS__
@@ -23,7 +25,7 @@ namespace Zazy {
  *
  * Comments are stripped here (newlines are kept), so line numbers still match. Every output line
  * is recorded in Diag::origins() so later stages can report the real file and line.
- * Text inside `asm { ... }` is never macro expanded.
+ * Text inside `asm { ... }` is never macro expanded, except what stands in braces: `{MEMORY_SIZE - 4}` (the Parser turns it into a number).
  */
 class Preprocessor {
 public:
@@ -297,6 +299,38 @@ private:
         emit(out, "__zz_opt_" + mark + ";", f, line);
         return;
       }
+      if (rest.compare(0, 3, "reg") == 0 && (rest.size() == 3 || rest[3] == ' ' || rest[3] == '\t')) {
+        // #pragma reg IY        the next global variable lives in that register instead of in RAM
+        std::string r = Trim(rest.substr(3));
+        for (auto& ch : r) ch = (char)toupper((unsigned char)ch);
+        if (r.empty() || r.find_first_of(" \t") != std::string::npos) { err(f, line, "#pragma reg needs one register: IY / BC' / DE' / HL' (16 bit), IYH IYL B' C' D' E' H' L' (8 bit)"); return; }
+        static const char* ok[] = {"IY", "IYH", "IYL", "BC'", "DE'", "HL'", "B'", "C'", "D'", "E'", "H'", "L'"};
+        bool good = false;
+        for (auto x : ok) if (r == x) good = true;
+        if (!good) {
+          std::string why;
+          if (r == "A" || r == "B" || r == "C" || r == "D" || r == "E" || r == "H" || r == "L" || r == "HL" || r == "DE" || r == "BC" || r == "AF")
+            why = r + " is one of the working registers of the generated code (accumulator, second operand, argument and result registers of every call): a variable kept there would be overwritten by the next expression. " + r + "' (the shadow register) is free";
+          else if (r == "IX" || r == "IXH" || r == "IXL")
+            why = r + " is the frame pointer of the functions (the hand written libraries borrow it as well)";
+          else if (r == "SP" || r == "PC" || r == "I" || r == "R")
+            why = r + " cannot hold a variable";
+          else if (r == "A'" || r == "AF'")
+            why = r + " can only be reached with EX AF,AF', which also swaps the flags the generated code is working with";
+          else why = "unknown register " + r;
+          err(f, line, "#pragma reg " + r + ": " + why + ". The registers that are free everywhere are IY (16 bit), IYH / IYL (8 bit), BC' DE' HL' (16 bit) and B' C' D' E' H' L' (8 bit)");
+          return;
+        }
+        if (r.back() == '\'') r.replace(r.size() - 1, 1, "_S");              // the marker has to be an identifier: BC' travels as BC_S
+        emit(out, "__zz_reg_" + r + ";", f, line);
+        return;
+      }
+      if (rest == "used" || rest.compare(0, 5, "used ") == 0 || rest.compare(0, 5, "used\t") == 0) {
+        // #pragma used         the next function survives dead function removal (-O1 and up): your own asm calls it by label
+        if (!Trim(rest.substr(4)).empty()) { err(f, line, "#pragma used takes no argument, it is for the function that follows"); return; }
+        emit(out, "__zz_used;", f, line);
+        return;
+      }
       if (rest == "once") {
         std::error_code ec;
         once.insert(std::filesystem::weakly_canonical(f, ec).string());
@@ -375,6 +409,16 @@ private:
       if (asmDepth > 0) {
         if (c == ';') { r += s.substr(i); break; }
         if (c == '"' || c == '\'') { copyString(s, i, r); continue; }
+        if (c == '{' && asmDepth >= 1) {                 // `{MEMORY_SIZE - 4}`: macros inside the braces are expanded (the rest of the asm never is)
+          int d = 1; size_t j = i + 1;
+          while (j < s.size() && d > 0) { if (s[j] == '{') d++; else if (s[j] == '}') d--; j++; }
+          if (d == 0) {
+            std::set<std::string> h2;
+            r += "{" + expand(s.substr(i + 1, j - i - 2), h2) + "}";
+            i = j;
+            continue;
+          }
+        }
         if (c == '{') asmDepth++;
         if (c == '}') asmDepth--;
         r += c; i++;
@@ -395,6 +439,16 @@ private:
             i = j + 1;
             continue;
           }
+          if (j < s.size() && s[j] == '(') {                // asm("LD HL, {BASE+2}"): same, inside the string
+            size_t k = j + 1;
+            while (k < s.size() && (s[k] == ' ' || s[k] == '\t')) k++;
+            if (k < s.size() && s[k] == '"') {
+              r += s.substr(b, k - b);
+              i = k;
+              copyAsmString(s, i, r);
+              continue;
+            }
+          }
         }
         i = b;
         tryExpand(s, i, hide, r);
@@ -403,6 +457,27 @@ private:
       r += c; i++;
     }
     return r;
+  }
+
+  // a string literal that holds assembler text: only what stands in {braces} is macro expanded
+  void copyAsmString(const std::string& s, size_t& i, std::string& r) {
+    r += '"'; i++;
+    while (i < s.size()) {
+      char d = s[i];
+      if (d == '\\' && i + 1 < s.size()) { r += d; r += s[i + 1]; i += 2; continue; }
+      if (d == '"') { r += d; i++; return; }
+      if (d == '{') {
+        size_t j = i + 1; int dep = 1;
+        while (j < s.size() && dep > 0 && s[j] != '"') { if (s[j] == '{') dep++; else if (s[j] == '}') dep--; j++; }
+        if (dep == 0) {
+          std::set<std::string> h2;
+          r += "{" + expand(s.substr(i + 1, j - i - 2), h2) + "}";
+          i = j;
+          continue;
+        }
+      }
+      r += d; i++;
+    }
   }
 
   static void copyString(const std::string& s, size_t& i, std::string& r) {

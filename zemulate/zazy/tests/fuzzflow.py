@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Differential fuzzer for the optimiser.
 
-  python3 tests/fuzzflow.py [-n programs] [-s seed] [--asm PATH]
+  python3 tests/fuzzflow.py [-n programs] [-s seed] [--reg] [--asm PATH]
+
+  --reg also keeps some globals in registers (`#pragma reg`: by seed IY / IYL+IYH / IY for h0 / g0+g1 / the pointer p, then the same in the shadow bank BC' / C'+H' / DE');
+        the output must be that of the same program compiled with every global in RAM (-O0).
 
 Random programs with loops, if / else, switch, break / continue, function calls, arrays, pointers, 8 / 16 bit
 globals and locals. No model is needed: every program is compiled at -O0, -O1, -O2 and -O3, executed on tools/z80run
@@ -129,9 +132,13 @@ class Gen:
             self.block(); self.loopOpen -= 1
             self.emit("} while (%s < %d);" % (lv, r.randint(1, 5)))
         elif c < 0.95 and self.depth < 3:
-            self.emit("switch (%s & 3) {" % self.e8(1))
-            for k in range(r.randint(1, 3)):
-                self.emit("case %d:" % k); self.block(); self.emit("  break;")
+            big = r.random() < 0.5                                   # a dense switch: becomes a jump table at -O3
+            self.emit("switch (%s & %d) {" % (self.e8(1), 15 if big else 3))
+            for k in (sorted(r.sample(range(16), r.randint(9, 13))) if big else range(r.randint(1, 3))):
+                self.emit("case %d:" % k)
+                if big: self.depth += 1; self.stmt(); self.depth -= 1
+                else: self.block()
+                if not big or r.random() < 0.8: self.emit("  break;")
             self.emit("default:"); self.block(); self.emit("}")
         elif c < 0.98 and self.loopOpen:
             self.emit("if (%s) %s;" % (self.cond(), r.choice(["break", "continue"])))
@@ -188,9 +195,22 @@ def main():
     bad = 0
     for seed in range(seed0, seed0 + n):
         src = os.path.join(work, "p.zz")
-        open(src, "w").write(Gen(seed).program())
+        text = Gen(seed).program()
+        ref = None
+        if "--reg" in a:
+            open(src, "w").write(text)
+            ref = build(src, work, asm, "-O0", "pref")                       # every global in RAM
+            mode = seed % 6
+            if mode == 0: text = text.replace("uint16_t h0;", "\n#pragma reg IY\nuint16_t h0;\n", 1)
+            elif mode == 1: text = text.replace("uint8_t g0;", "\n#pragma reg IYL\nuint8_t g0;\n", 1).replace("uint8_t g1;", "\n#pragma reg IYH\nuint8_t g1;\n", 1)
+            elif mode == 2: text = text.replace("uint8_t* p;", "\n#pragma reg IY\nuint8_t* p;\n", 1)
+            elif mode == 3: text = text.replace("uint16_t h0;", "\n#pragma reg BC'\nuint16_t h0;\n", 1)           # the shadow bank
+            elif mode == 4: text = text.replace("uint8_t g0;", "\n#pragma reg C'\nuint8_t g0;\n", 1).replace("uint8_t g1;", "\n#pragma reg H'\nuint8_t g1;\n", 1)
+            else: text = text.replace("uint8_t* p;", "\n#pragma reg DE'\nuint8_t* p;\n", 1)
+        open(src, "w").write(text)
         res = {lv: build(src, work, asm, lv, "p" + lv) for lv in ("-O0", "-O1", "-O2", "-O3")}
-        ok = all(isinstance(r, tuple) for r in res.values()) and res["-O0"][0] == 0 and res["-O1"] == res["-O0"] and res["-O2"] == res["-O0"] and res["-O3"] == res["-O0"]
+        base = ref if ref is not None else res["-O0"]
+        ok = all(isinstance(r, tuple) for r in res.values()) and base[0] == 0 and all(res[lv] == base for lv in res)
         if not ok:
             bad += 1
             keep = "/tmp/zazy-flow-fail-%d.zz" % seed

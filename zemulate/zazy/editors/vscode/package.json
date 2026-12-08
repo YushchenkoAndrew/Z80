@@ -2,7 +2,7 @@
   "name": "zazy",
   "displayName": "zazy - Z80 C-like language",
   "description": "Syntax highlighting (with embedded Z80 asm), completion, go to definition, hover, signature help, outline and diagnostics for the zazy compiler.",
-  "version": "0.3.22",
+  "version": "0.3.27",
   "publisher": "mortis",
   "license": "MIT",
   "engines": {
@@ -157,7 +157,7 @@
         "zazy.dataBase": {
           "type": "string",
           "default": "",
-          "description": "RAM address of global variables (--data-base), e.g. 0x8000."
+          "description": "Fixed RAM address of the global variables (--data-base), e.g. 0x8000. Empty (default) = the globals are allocated from the heap with _MALLOC at start-up."
         },
         "zazy.showOptimizeLevels": {
           "type": "boolean",

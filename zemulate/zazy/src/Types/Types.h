@@ -9,6 +9,9 @@ struct Member {
   std::string name;
   Type* type;
   uint32_t offset;
+  bool anon = false;             // unnamed struct / union member (C11): its members are reachable through the parent
+  uint8_t bitWidth = 0;          // bit-field: width in bits (0 = an ordinary member); `offset` / `type` describe the storage unit holding it
+  uint8_t bitOff = 0;            // bit-field: position of the lowest bit inside the unit
 };
 
 struct StructDef {
@@ -16,6 +19,8 @@ struct StructDef {
   std::vector<Member> members;
   uint32_t size = 0;
   bool complete = false;
+  bool hasBits = false;          // has a bit-field member
+  bool isUnion = false;          // every member starts at offset 0, size is the largest member
 
   const Member* find(const std::string& name) const {
     for (auto& m : members) if (m.name == name) return &m;
@@ -35,6 +40,7 @@ struct Type {
   uint32_t count = 0;            // ARRAY: length
   StructDef* sdef = nullptr;     // STRUCT
   bool isConst = false;          // const-qualified (for PTR: pointee is const, e.g. const uint8_t*)
+  bool isVolatile = false;       // volatile-qualified (for PTR: pointee is volatile, e.g. volatile uint8_t*): every access really happens
   std::vector<Type*> params;     // FUNC
 
   bool isVoid()    const { return kind == VOID; }
@@ -83,8 +89,8 @@ inline Type* I16()  { return prim(Type::I16); }
 inline Type* F16()  { return prim(Type::F16); }
 inline Type* F24()  { return prim(Type::F24); }
 
-inline Type* ptr(Type* to, bool constPointee = false) {
-  Type* t = make(Type::PTR); t->base = to; t->isConst = constPointee; return t;
+inline Type* ptr(Type* to, bool constPointee = false, bool volatilePointee = false) {
+  Type* t = make(Type::PTR); t->base = to; t->isConst = constPointee; t->isVolatile = volatilePointee; return t;
 }
 inline Type* array(Type* of, uint32_t n) {
   Type* t = make(Type::ARRAY); t->base = of; t->count = n; return t;
@@ -95,8 +101,20 @@ inline Type* func(Type* ret, std::vector<Type*> params) {
 inline Type* structType(StructDef* d) {
   Type* t = make(Type::STRUCT); t->sdef = d; return t;
 }
+// the unnamed (anonymous struct / union) member of `d` that holds `name`, or null
+inline const Member* viaAnon(const StructDef* d, const std::string& name) {
+  for (auto& m : d->members)
+    if (m.anon && (m.type->sdef->find(name) || viaAnon(m.type->sdef, name))) return &m;
+  return nullptr;
+}
+inline bool hasMember(const StructDef* d, const std::string& name) { return d->find(name) || viaAnon(d, name); }
 inline StructDef* newStruct(const std::string& tag) {
   structs().push_back(StructDef()); structs().back().tag = tag; return &structs().back();
+}
+
+// the plain pooled type of an integer (qualifiers dropped)
+inline Type* unqualified(Type* t) {
+  switch (t->kind) { case Type::U8: return U8(); case Type::I8: return I8(); case Type::U16: return U16(); case Type::I16: return I16(); default: return t; }
 }
 
 // const-qualified copy (the pooled primitives are shared, never modify them)
@@ -104,6 +122,14 @@ inline Type* constOf(Type* t) {
   if (t->isConst) return t;
   Type* c = make(t->kind); *c = *t; c->isConst = true; return c;
 }
+
+inline Type* volatileOf(Type* t) {
+  if (t->isVolatile) return t;
+  Type* c = make(t->kind); *c = *t; c->isVolatile = true; return c;
+}
+
+// is an access to an object of this type volatile (a pointer type says it of what it points to, not of itself)
+inline bool isVolatileObj(const Type* t) { return t && t->isVolatile && t->kind != Type::PTR && t->kind != Type::ARRAY; }
 
 // is the object itself read only (a const pointer *to* data is not)
 inline bool readOnly(const Type* t) {
@@ -145,9 +171,9 @@ inline std::string str(const Type* t) {
     case Type::I16:  return "int16_t";
     case Type::F16:  return "float_16t";
     case Type::F24:  return "float_24t";
-    case Type::PTR:  return std::string(t->isConst ? "const " : "") + str(t->base) + "*";
+    case Type::PTR:  return std::string(t->isConst ? "const " : "") + std::string(t->isVolatile ? "volatile " : "") + str(t->base) + "*";
     case Type::ARRAY: return str(t->base) + "[" + (t->count ? std::to_string(t->count) : "") + "]";
-    case Type::STRUCT: return "struct " + t->sdef->tag;
+    case Type::STRUCT: return std::string(t->sdef->isUnion ? "union " : "struct ") + t->sdef->tag;
     case Type::FUNC: {
       std::string s = str(t->base) + "(";
       for (size_t i = 0; i < t->params.size(); i++) s += (i ? ", " : "") + str(t->params[i]);

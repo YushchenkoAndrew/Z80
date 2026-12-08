@@ -1,0 +1,42 @@
+#include "inc/print.zh"
+//> 3
+//> 8
+//> 8
+//> 0
+//> 200
+//> 44
+//> 200
+//> 1
+//> 255
+//> 9
+//> 2
+// #pragma reg IYL / IYH: 8 bit globals in the halves of IY (ADD A,IYL, INC IYL, LD IYH,n ...)
+#pragma reg IYL
+uint8_t lo = 3;
+#pragma reg IYH
+uint8_t hi;
+uint8_t counter;
+uint8_t twice(uint8_t x) { return x + x; }
+void main() {
+  pu(lo);
+  lo++; lo += 4;
+  pu(lo);
+  hi = lo;
+  pu(hi);
+  hi = 0;
+  pu(hi);
+  lo = 200; hi = lo;
+  pu(hi);
+  lo = lo + 100;                       // wraps
+  pu(lo);
+  counter = hi;                        // memory <- register
+  pu(counter);
+  pu(lo < hi);
+  lo = 0; lo--;
+  pu(lo);
+  hi = twice(lo) + 10;                 // 254 + 10 = 264 -> 8
+  hi = hi + 1;
+  pu(hi);
+  lo = 1; lo = lo + lo;
+  pu(lo);
+}

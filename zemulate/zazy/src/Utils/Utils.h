@@ -45,6 +45,19 @@ namespace Utils {
     return buf;
   }
 
+  // In assembler text at t[i]: the end of a `;` comment (stops at the newline), a "string" or a 'c' character literal (`'{'`, `'\n'`);
+  // i itself when none of them starts here. `AF'` is not a literal: it needs the closing quote right behind one character.
+  inline size_t AsmSkip(const std::string& t, size_t i) {
+    const char c = t[i];
+    if (c == ';') { while (i < t.size() && t[i] != '\n') i++; return i; }
+    if (c == '"') { i++; while (i < t.size() && t[i] != '"' && t[i] != '\n') i++; return i < t.size() && t[i] == '"' ? i + 1 : i; }
+    if (c == '\'') {
+      if (i + 2 < t.size() && t[i + 1] != '\\' && t[i + 1] != '\'' && t[i + 1] != '\n' && t[i + 2] == '\'') return i + 3;
+      if (i + 3 < t.size() && t[i + 1] == '\\' && t[i + 3] == '\'') return i + 4;
+    }
+    return i;
+  }
+
   inline std::string Trim(const std::string& s) {
     const auto b = s.find_first_not_of(" \t\r\n");
     return b == std::string::npos ? "" : s.substr(b, s.find_last_not_of(" \t\r\n") - b + 1);

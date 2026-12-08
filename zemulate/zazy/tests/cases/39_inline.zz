@@ -1,0 +1,71 @@
+#include "inc/print.zh"
+//> 49
+//> 9
+//> 81
+//> 600
+//> 1006
+//> 8
+//> 20
+//> 12
+//> 9
+//> 3
+//> 200
+//> 5
+//> 10
+//> 65531
+//> 300
+//> 52
+//> 255
+//> 300
+//> 2
+//> 3
+//> 1
+//> 5
+//> 3
+//> 5
+//> 4
+//> 5
+//> 5
+//> 120
+//> 44
+// `inline` (and `static inline`): a function whose body is one `return expr;` is expanded at its calls, anything else stays a call.
+// The output is the one of the same program without the keyword (-DNOINLINE).
+#ifdef NOINLINE
+#define INL
+#else
+#define INL inline
+#endif
+uint8_t g = 3;
+uint8_t calls;
+INL uint8_t sq(uint8_t x) { return x * x; }
+INL uint16_t add3(uint16_t a, uint16_t b, uint16_t c) { return a + b + c; }
+INL uint8_t twice(uint8_t x) { return x + x; }
+INL uint8_t quad(uint8_t x) { return twice(twice(x)); }            // inline in inline
+INL uint8_t maxu(uint8_t a, uint8_t b) { return a > b ? a : b; }   // a and b used more than once, only in ?: -> a call with side effects must stay a call
+INL void bump() { g++; }
+INL void nop() {}
+INL uint8_t get() { return g; }
+INL int16_t neg(int16_t v) { return -v; }
+INL uint8_t lowbyte(uint16_t v) { return (uint8_t)v; }              // a parameter is converted to its own type first
+INL uint16_t widen(uint8_t v) { return v; }
+static INL uint8_t sinl(uint8_t x) { return x + 1; }
+static uint8_t sfun(uint8_t x) { return x + 2; }
+INL uint8_t countcall() { calls++; return calls; }
+INL uint8_t first(uint8_t a, uint8_t b) { return a; }              // b is not used: its argument must still run
+INL uint8_t fact(uint8_t n) { return n < 2 ? 1 : n * fact(n - 1); }  // recursion stays a call
+void main() {
+  pu(sq(7)); pu(sq(g)); pu(sq(sq(3)));
+  pu(add3(100, 200, 300)); pu(add3(g, g, 1000));
+  pu(twice(4)); pu(quad(5)); pu(quad(g));
+  pu(maxu(3, 9)); pu(maxu(g, 2)); pu(maxu(g, 200));
+  bump(); bump(); pu(g); nop();
+  pu(get() + get());
+  pu((uint16_t)neg(5)); pu((uint16_t)neg(-300));
+  pu(lowbyte(0x1234)); pu(lowbyte(0xFFFF)); pu(widen(200) + widen(100));
+  pu(sinl(1)); pu(sfun(1));
+  uint8_t t = countcall(); pu(t); t = countcall() + countcall(); pu(t); pu(calls);
+  pu(first(5, countcall())); pu(calls);
+  pu(maxu(countcall(), 1)); pu(calls);
+  pu(fact(5));
+  pu(sq(twice(3)) + quad(2));
+}

@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include "../Semantic.h"
 #include "Ins.h"
 #include "Opt.h"
@@ -28,8 +29,10 @@ public:
     std::string floatPath = "lib/MATH.z80";      // INCLUDE path of MATH.z80, added (with the DEFINEs of what the code calls) when the program uses floats or calls its routines
     bool handMath = false;                       // --hand-math: prefer the routines of Math.z80 over the built in (faster) ones
     std::string mathPath = "src/lib/Math.z80"; // INCLUDE path of Math.z80 (@MUL16x8 / @DIV8 / @DIV16x8), added when the generated code calls them
-    uint32_t dataBase = 0x8000;            // where global variables live
+    uint32_t dataBase = 0x8000;            // where global variables live when they are not allocated from the heap
+    int heap = -1;                         // the globals are allocated with _MALLOC at start up (@ZZ_INIT): -1 = yes unless --bare / --data-base, 0 = no, 1 = yes
     std::string source = "";               // shown in the header
+    std::string* map = nullptr;            // --map: where the memory report is written to (null = none)
     int optLevel = 0;                      // 0 = as written, 1 = small (compact runtime), 2 = same optimiser with the unrolled runtime, 3 = fastest (a function can override it: #pragma optimize)
   };
 
@@ -52,6 +55,10 @@ private:
   std::vector<std::string> breakL, contL;
   std::map<Stmt::Case*, std::string> caseLabel;
   bool needInit = false;
+  bool needMem = false;                          // some global needs RAM (not all of them live in registers)
+  bool regShadow = false;                        // a variable lives in BC' DE' HL' or a half of them: every access is EXX .. EXX
+  bool regIY = false;                            // a variable lives in IY / IYH / IYL (#pragma reg): nothing may use that register
+  bool useHeap = false;                          // see Options::heap
   bool hasSetup = false, hasMain = false;
 
   // ======================================================================== small helpers
@@ -64,8 +71,22 @@ private:
   static std::string idx(int off) { return "(IX+" + std::to_string(off) + ")"; }
   static int W(const Type* t) { return t->isScalar() ? (int)t->width() : 0; }
 
+  bool volMode = false;                  // generating an access to a volatile object: every instruction is marked (Ins::vol)
+  struct VolScope {
+    Codegen& c; bool prev;
+    VolScope(Codegen& cg, bool on) : c(cg), prev(cg.volMode) { if (on) c.volMode = true; }
+    ~VolScope() { c.volMode = prev; }
+  };
+  static bool isVolAccess(Expression* e) {       // an lvalue of a volatile object, or an assignment / ++ / -- of one
+    while (auto* g = dynamic_cast<Expr::Group*>(e)) e = g->e.get();
+    if (auto* a = dynamic_cast<Expr::Assign*>(e)) return isVolAccess(a->target.get());
+    if (auto* s = dynamic_cast<Expr::Suffix*>(e)) return isVolAccess(s->e.get());
+    if (auto* u = dynamic_cast<Expr::Unary*>(e)) { if (u->op == OP_INC || u->op == OP_DEC) return isVolAccess(u->e.get()); if (u->op != STAR) return false; }
+    else if (!dynamic_cast<Expr::Var*>(e) && !dynamic_cast<Expr::Index*>(e) && !dynamic_cast<Expr::Field*>(e)) return false;
+    return Types::isVolatileObj(e->ty);
+  }
   void I(const std::string& op, const std::string& a = "", const std::string& b = "", const std::string& c = "") {
-    Ins i; i.op = op; i.a = a; i.b = b; if (opt.comments) i.cmt = c; i.lvl = (int8_t)stmtLvl;
+    Ins i; i.op = op; i.a = a; i.b = b; if (opt.comments) i.cmt = c; i.lvl = (int8_t)stmtLvl; i.vol = volMode;
     code.push_back(i);
   }
   void L(const std::string& name) { Ins i; i.kind = Ins::LABEL; i.op = name; i.lvl = (int8_t)stmtLvl; code.push_back(i); }
@@ -78,10 +99,29 @@ private:
 
   // ======================================================================== places
   struct Place {
-    enum K { NONE, ABS, FRAME } k = NONE;
-    std::string base;      // ABS: label, empty for an absolute address
-    int off = 0;
+    enum K { NONE, ABS, FRAME, REGV, IDY } k = NONE;
+    std::string base;      // ABS: label, empty for an absolute address; REGV / IDY: the register ("~IY", see regName)
+    int off = 0;           // FRAME: (IX+off)   IDY: (IY+off), the object is where the pointer in IY points to
   };
+
+  // `#pragma reg`: a variable that lives in IY / IYH / IYL. Its register is spelled with a leading '~' while the code is
+  // optimised: the optimiser does not know the name, so it treats every use as "unknown" (safe), and flushCode() writes the real name
+  static std::string regName(const Symbol* s) { return "~" + s->reg; }
+  static bool isShadow(const std::string& r) { return !r.empty() && r.back() == '\''; }          // BC' DE' HL' B' C' D' E' H' L'
+  static bool shadowOpd(const std::string& o) { return o.size() >= 3 && o[0] == '~' && o.back() == '\''; }
+  static bool idxd(const Place& p) { return p.k == Place::FRAME || p.k == Place::IDY; }       // addressed as (reg+d)
+  static std::string slot(const Place& p, int extra = 0) {
+    int o = p.off + extra;
+    if (p.k == Place::IDY) return "(" + p.base + (o < 0 ? "-" + std::to_string(-o) : "+" + std::to_string(o)) + ")";
+    return idx(o);
+  }
+  // a pointer that lives in register IY: `blk` in `blk->next`, `*blk`, `blk[2]`
+  bool iyPtr(Expression* e) {
+    e = strip(stripGroup(e));
+    auto* v = as<Expr::Var>(e);
+    return v && v->sym && v->sym->kind == Symbol::GLOBAL && v->sym->reg == "IY";
+  }
+  static bool dispFits(int off, uint32_t size) { return off >= 0 && off + (int)std::max<uint32_t>(1, size) - 1 <= 127; }       // (IY+d), d >= 0 like the frame
 
   static std::string absText(const Place& p, int extra = 0) {
     int o = p.off + extra;
@@ -105,6 +145,7 @@ private:
     if (auto* v = as<Expr::Var>(e)) {
       Symbol* s = v->sym;
       if (!s) return false;
+      if (s->kind == Symbol::GLOBAL && !s->reg.empty()) { p.k = Place::REGV; p.base = regName(s); p.off = 0; return true; }
       if (s->kind == Symbol::GLOBAL) {
         p.k = Place::ABS;
         if (s->hasAddr) { p.base = ""; p.off = (int)s->addr; } else { p.base = s->label; p.off = 0; }
@@ -116,17 +157,31 @@ private:
       }
       return false;
     }
+    if (auto* u = as<Expr::Unary>(e); u && u->op == STAR) {            // *blk  with blk in IY
+      if (!iyPtr(u->e.get())) return false;
+      p.k = Place::IDY; p.base = "~IY"; p.off = 0;
+      return !limit || dispFits(p.off, e->ty->size());
+    }
     if (auto* f = as<Expr::Field>(e)) {
-      if (f->arrow || !staticPlace(f->base.get(), p, false)) return false;
+      if (f->arrow) {                                                   // blk->field  with blk in IY
+        if (!iyPtr(f->base.get())) return false;
+        p.k = Place::IDY; p.base = "~IY"; p.off = (int)f->member->offset;
+        return !limit || dispFits(p.off, e->ty->size());
+      }
+      if (!staticPlace(f->base.get(), p, false)) return false;
       p.off += (int)f->member->offset;
-      return !(limit && p.k == Place::FRAME && p.off + (int)e->ty->size() > 128);
+      return !(limit && p.k == Place::FRAME && p.off + (int)e->ty->size() > 128) && !(limit && p.k == Place::IDY && !dispFits(p.off, e->ty->size()));
     }
     if (auto* ix = as<Expr::Index>(e)) {
       if (!ix->index->isConst) return false;
+      if (iyPtr(ix->base.get())) {                                      // blk[3]  with blk in IY
+        p.k = Place::IDY; p.base = "~IY"; p.off = ix->index->cv;       // Semantic scaled the index to bytes already
+        return !limit || dispFits(p.off, e->ty->size());
+      }
       auto* c = as<Expr::Cast>(ix->base.get());
       if (!c || !c->e->ty->isArray() || !staticPlace(c->e.get(), p, false)) return false;
       p.off += ix->index->cv;
-      return !(limit && p.k == Place::FRAME && p.off + (int)e->ty->size() > 128);
+      return !(limit && p.k == Place::FRAME && p.off + (int)e->ty->size() > 128) && !(limit && p.k == Place::IDY && !dispFits(p.off, e->ty->size()));
     }
     return false;
   }
@@ -185,31 +240,41 @@ private:
   }
 
   void loadPlace(const Place& p, int w) {
+    if (p.k == Place::REGV) {                    // a variable in IY / IYH / IYL
+      if (w == 1) I("LD", "A", p.base);
+      else { I("PUSH", p.base); I("POP", "HL"); }
+      return;
+    }
     if (w == 3) {                                // float_24t: A:HL, memory is HL then A
-      if (p.k == Place::FRAME) { I("LD", "L", idx(p.off)); I("LD", "H", idx(p.off + 1)); I("LD", "A", idx(p.off + 2)); }
+      if (idxd(p)) { I("LD", "L", slot(p)); I("LD", "H", slot(p, 1)); I("LD", "A", slot(p, 2)); }
       else { I("LD", "HL", "(" + absText(p) + ")"); I("LD", "A", "(" + absText(p, 2) + ")"); }
       return;
     }
     if (w == 1) {
-      if (p.k == Place::FRAME) I("LD", "A", idx(p.off));
+      if (idxd(p)) I("LD", "A", slot(p));
       else I("LD", "A", "(" + absText(p) + ")");
     } else {
-      if (p.k == Place::FRAME) { I("LD", "L", idx(p.off)); I("LD", "H", idx(p.off + 1)); }
+      if (idxd(p)) { I("LD", "L", slot(p)); I("LD", "H", slot(p, 1)); }
       else I("LD", "HL", "(" + absText(p) + ")");
     }
   }
 
   void storePlace(const Place& p, int w) {
+    if (p.k == Place::REGV) {
+      if (w == 1) I("LD", p.base, "A");
+      else { I("PUSH", "HL"); I("POP", p.base); }
+      return;
+    }
     if (w == 3) {
-      if (p.k == Place::FRAME) { I("LD", idx(p.off), "L"); I("LD", idx(p.off + 1), "H"); I("LD", idx(p.off + 2), "A"); }
+      if (idxd(p)) { I("LD", slot(p), "L"); I("LD", slot(p, 1), "H"); I("LD", slot(p, 2), "A"); }
       else { I("LD", "(" + absText(p) + ")", "HL"); I("LD", "(" + absText(p, 2) + ")", "A"); }
       return;
     }
     if (w == 1) {
-      if (p.k == Place::FRAME) I("LD", idx(p.off), "A");
+      if (idxd(p)) I("LD", slot(p), "A");
       else I("LD", "(" + absText(p) + ")", "A");
     } else {
-      if (p.k == Place::FRAME) { I("LD", idx(p.off), "L"); I("LD", idx(p.off + 1), "H"); }
+      if (idxd(p)) { I("LD", slot(p), "L"); I("LD", slot(p, 1), "H"); }
       else I("LD", "(" + absText(p) + ")", "HL");
     }
   }
@@ -228,13 +293,15 @@ private:
 
   // load a 16 bit value into a register pair (HL, DE, BC) without touching anything else
   void loadPair(Expression* e, const std::string& pr) {
+    VolScope vs(*this, isVolAccess(e));
     static const std::map<std::string, std::pair<std::string, std::string>> lh = {{"HL", {"L", "H"}}, {"DE", {"E", "D"}}, {"BC", {"C", "B"}}};
     if (e->isConst) { I("LD", pr, n16(e->cv)); return; }
     std::string t;
     if (addrConst(e, t)) { I("LD", pr, t); return; }
     Place p;
     if (!staticPlace(strip(e), p)) internal("loadPair on a non simple expression");
-    if (p.k == Place::FRAME) { I("LD", lh.at(pr).first, idx(p.off)); I("LD", lh.at(pr).second, idx(p.off + 1)); }
+    if (p.k == Place::REGV) { I("PUSH", p.base); I("POP", pr); return; }
+    if (idxd(p)) { I("LD", lh.at(pr).first, slot(p)); I("LD", lh.at(pr).second, slot(p, 1)); }
     else I("LD", pr, "(" + absText(p) + ")");
   }
 
@@ -242,12 +309,24 @@ private:
 
   // operand of an 8 bit ALU instruction; may emit LD HL,addr first
   std::string operand8(Expression* e) {
+    VolScope vs(*this, isVolAccess(e));
     if (e->isConst) return n8(e->cv);
     Place p;
     if (!staticPlace(strip(e), p)) internal("operand8 on a non simple expression");
-    if (p.k == Place::FRAME) return idx(p.off);
+    if (p.k == Place::REGV) return p.base;                    // ADD A,IYL
+    if (idxd(p)) return slot(p);
     I("LD", "HL", absText(p));
     return "(HL)";
+  }
+
+  // LD reg, <a simple 8 bit value> into a register other than A; a variable in a shadow register is read through A (A and the flags are kept)
+  void ldR8(const std::string& reg, Expression* e) {
+    Place p;
+    if (!e->isConst && staticPlace(strip(e), p) && p.k == Place::REGV && isShadow(p.base)) {
+      I("PUSH", "AF"); I("LD", "A", p.base); I("LD", reg, "A"); I("POP", "AF");
+      return;
+    }
+    I("LD", reg, operand8(e));
   }
 
   void addConst(int32_t k) {                    // HL += k, clobbers DE when big
@@ -297,6 +376,8 @@ private:
   // ======================================================================== addresses
   void addrOfPlace(const Place& p) {
     if (p.k == Place::ABS) { I("LD", "HL", absText(p)); return; }
+    if (p.k == Place::REGV) internal("address of a register variable");
+    if (p.k == Place::IDY) { I("PUSH", p.base); I("POP", "HL"); addConst(p.off); return; }
     I("PUSH", "IX"); I("POP", "HL");
     addConst(p.off);
   }
@@ -335,11 +416,16 @@ private:
 
   // ======================================================================== expressions
   void gen(Expression* e, bool discard = false) {
+    VolScope vs(*this, isVolAccess(e));
     if (e->fconst && e->ty->kind == Type::F24) { loadF24(e->fv); return; }
     if (e->isConst && e->ty->isScalar()) { loadConst(e->cv, W(e->ty)); return; }
 
     if (auto* g = as<Expr::Group>(e)) { gen(g->e.get(), discard); return; }
     { std::string lbl; if (as<Expr::Var>(e) && addrConst(e, lbl)) { I("LD", "HL", lbl); return; } }
+    if (discard && !e->ty->isScalar() && (as<Expr::Var>(e) || as<Expr::Index>(e) || as<Expr::Field>(e))) {   // `buf;` / `s.inner;` as a statement: nothing to load
+      if (!as<Expr::Var>(e)) genAddr(e);                                                                      // but `a[f()];` still calls f
+      return;
+    }
     if (as<Expr::Var>(e) || as<Expr::Index>(e) || as<Expr::Field>(e)) { genLoad(e); return; }
     if (auto* c = as<Expr::Cast>(e)) { genCast(c); return; }
     if (auto* u = as<Expr::Unary>(e)) { genUnary(u, discard); return; }
@@ -365,6 +451,7 @@ private:
   }
 
   void genLoad(Expression* e) {
+    VolScope vs(*this, isVolAccess(e));
     int w = W(e->ty);
     if (!w) internal("load of a non scalar value");
     Place p;
@@ -451,7 +538,7 @@ private:
     if (e->fconst) { uint32_t b = Float::toF24(e->fv); I("LD", "DE", n16((int)(b & 0xFFFF))); I("LD", "C", n8((int)(b >> 16))); return; }
     Place p;
     staticPlace(strip(e), p);
-    if (p.k == Place::FRAME) { I("LD", "E", idx(p.off)); I("LD", "D", idx(p.off + 1)); I("LD", "C", idx(p.off + 2)); }
+    if (idxd(p)) { I("LD", "E", slot(p)); I("LD", "D", slot(p, 1)); I("LD", "C", slot(p, 2)); }
     else { I("LD", "DE", "(" + absText(p) + ")"); I("LD", "B", "A"); I("LD", "A", "(" + absText(p, 2) + ")"); I("LD", "C", "A"); I("LD", "A", "B"); }
   }
 
@@ -609,7 +696,7 @@ private:
   // second operand into E / DE, first operand is already in the accumulator
   void second(Expression* r, int w) {
     if (w == 1) {
-      if (simple8(r)) { I("LD", "E", operand8(r)); return; }
+      if (simple8(r)) { ldR8("E", r); return; }
       restoreA(evalKeepA(r));
     } else {
       if (simple16(r)) { loadDE(r); return; }
@@ -741,6 +828,7 @@ private:
   bool usesLib = false;
 
   void loadA(Expression* e) {                  // simple 8 bit expression -> reg A, nothing else touched
+    VolScope vs(*this, isVolAccess(e));
     if (e->isConst) { loadConst(e->cv, 1); return; }
     Place p;
     if (!staticPlace(strip(e), p)) internal("loadA");
@@ -901,8 +989,7 @@ private:
     }
     // variable count in reg B
     if (simple8(r) && w == 1) {
-      std::string o = operand8(r);                 // may use HL, fine for 8 bit values
-      I("LD", "B", o);
+      ldR8("B", r);                                // may use HL, fine for 8 bit values
     } else if (r->ty && simple8(r) && w == 2) {
       Place p;
       if (staticPlace(strip(r), p) && p.k == Place::FRAME) I("LD", "B", idx(p.off));
@@ -954,7 +1041,7 @@ private:
         return;
       }
       if (second->isConst) { I("XOR", "0x80"); I("CP", n8((second->cv & 0xFF) ^ 0x80)); return; }
-      if (simple8(second)) I("LD", "E", operand8(second));
+      if (simple8(second)) ldR8("E", second);
       else { I("PUSH", "AF"); gen(second); I("LD", "E", "A"); I("POP", "AF"); }
       I("XOR", "0x80"); I("LD", "D", "A"); I("LD", "A", "E"); I("XOR", "0x80"); I("LD", "E", "A"); I("LD", "A", "D");
       I("CP", "E");
@@ -1040,6 +1127,7 @@ private:
   }
 
   void storeAcc(Expression* target, int w, bool discard) {       // acc -> target
+    VolScope vs(*this, isVolAccess(target));
     Place p;
     if (staticPlace(target, p)) { storePlace(p, w); return; }
     pushAcc(w);
@@ -1080,9 +1168,14 @@ private:
     if (staticPlace(target, p)) {
       if (val->isConst) {
         int32_t v = val->cv;
-        if (p.k == Place::FRAME) {
-          if (w == 1) I("LD", idx(p.off), n8(v));
-          else { I("LD", idx(p.off), n8(v)); I("LD", idx(p.off + 1), n8(v >> 8)); }
+        if (p.k == Place::REGV) {
+          I("LD", p.base, w == 1 ? n8(v) : n16(v));
+          if (!discard) loadConst(v, w);
+          return;
+        }
+        if (idxd(p)) {
+          if (w == 1) I("LD", slot(p), n8(v));
+          else { I("LD", slot(p), n8(v)); I("LD", slot(p, 1), n8(v >> 8)); }
           if (!discard) loadConst(v, w);
           return;
         }
@@ -1144,15 +1237,23 @@ private:
   }
 
   void genIncDec(Expression* target, bool inc, bool prefix, bool discard, Type* ty) {
+    VolScope vs(*this, isVolAccess(target));
     int w = W(ty);
     int step = 1;
     if (ty->isPtr()) step = (int)ty->base->size();
     Place p;
     if (staticPlace(target, p)) {
+      if (p.k == Place::REGV && !(isShadow(p.base) && w == 2 && step != 1)) {          // INC IY / INC IYL: one instruction (a shadow pair has no ADD)
+        if (!discard && !prefix) loadPlace(p, w);
+        if (w == 1 || step == 1) I(inc ? "INC" : "DEC", p.base);
+        else { I("LD", "DE", n16(inc ? step : -step)); I("ADD", p.base, "DE"); }
+        if (!discard && prefix) loadPlace(p, w);
+        return;
+      }
       if (w == 1) {
-        if (p.k == Place::FRAME) {
+        if (idxd(p)) {
           if (!discard && !prefix) loadPlace(p, 1);
-          I(inc ? "INC" : "DEC", idx(p.off));
+          I(inc ? "INC" : "DEC", slot(p));
           if (!discard && prefix) loadPlace(p, 1);
         } else {
           I("LD", "HL", absText(p));
@@ -1219,7 +1320,8 @@ private:
     Expression* s = strip(e);
     Place p;
     if (W(s->ty) != 1 || !staticPlace(s, p)) return false;
-    return p.k == Place::FRAME || reg == "A";
+    if (p.k == Place::REGV) return isShadow(p.base) ? reg == "A" : (reg == "A" || reg == "B" || reg == "C" || reg == "D" || reg == "E");     // LD H,IYL does not exist, LD B,C' neither
+    return idxd(p) || reg == "A";
   }
 
   void loadReg(Expression* e, const std::string& reg) {
@@ -1227,7 +1329,8 @@ private:
     if (e->isConst) { if (reg == "A" && !(e->cv & 0xFF)) I("XOR", "A"); else I("LD", reg, n8(e->cv)); return; }
     Place p;
     staticPlace(strip(e), p);
-    if (p.k == Place::FRAME) I("LD", reg, idx(p.off));
+    if (p.k == Place::REGV) I("LD", reg, p.base);
+    else if (idxd(p)) I("LD", reg, slot(p));
     else I("LD", "A", "(" + absText(p) + ")");
   }
 
@@ -1273,6 +1376,15 @@ private:
     for (size_t i = 0; i < n; i++)
       if (std::find(complexArgs.begin(), complexArgs.end(), i) == complexArgs.end()) loadReg(c->args[i].get(), regs[i]);
 
+    if (regIY) {
+      // IY belongs to a variable, so the target travels in IX (the callee keeps IX like everything that is called): park the
+      // caller's IX under it, call, bring it back. `EX (SP),IX` swaps the parked target with the saved IX in one go
+      if (parked) I("EX", "(SP)", "IX"); else { I("PUSH", "IX"); I("LD", "IX", direct); }     // (flushCode writes the opcode as bytes, the assembler has no EX (SP),IX)
+      rt.insert("@ZZ_ICALLX");
+      I("CALL", "@ZZ_ICALLX");
+      I("POP", "IX");
+      return;
+    }
     if (parked) I("POP", "IY"); else I("LD", "IY", direct);
     rt.insert("@ZZ_ICALL");
     I("CALL", "@ZZ_ICALL");
@@ -1343,6 +1455,11 @@ private:
     for (size_t i = 0; i < n; i++)
       if (std::find(complexArgs.begin(), complexArgs.end(), i) == complexArgs.end()) loadReg(c->args[i].get(), regs[i]);
 
+    // a hand written routine that says it destroys IY / IYH / IYL while a variable lives there: keep the variable on the stack
+    bool saveIY = false;
+    if (regIY && bd.bound && bd.hasClobber)
+      for (auto& r : bd.clobber) if (r == "IY" || r == "IYH" || r == "IYL") saveIY = true;
+    if (saveIY) I("PUSH", "IY", "", "A variable lives in IY, the routine destroys it");
     if (label == "$ldir") I("LDIR");
     else if (label.compare(0, 4, "RST ") == 0) { I("RST", label.substr(4)); noteUses(f, regs); }
     else {
@@ -1350,6 +1467,7 @@ private:
       I("CALL", label);
       noteUses(f, regs);
     }
+    if (saveIY) I("POP", "IY");
 
     if (bd.bound && !bd.out.empty() && !f->ret->isVoid()) {
       int w = W(f->ret);
@@ -1431,25 +1549,112 @@ private:
     internal("unhandled statement");
   }
 
+  // A switch on a byte (or a 16 bit int / enum) whose case values lie close together: one indexed jump instead of a chain of compares.
+  //     SUB min ; CP range ; JP NC,default ; ADD A,A ; LD E,A ; LD D,0 ; LD HL,table ; ADD HL,DE ; LD E,(HL) ; INC HL ; LD D,(HL) ; EX DE,HL ; JP (HL)
+  // about 88 T-states and 20 + 2 * range bytes, whichever case it is; the chain costs about 16 per compare (23 for 16 bits). Holes in the range jump to `default`.
+  // A 16 bit value is first made an index in A: HL - min must have a zero high byte (`LD A,H ; OR A ; JP NZ,default`, or a 16 bit SUB / SBC), which is right for signed and unsigned alike.
+  bool switchTable(const std::vector<Stmt::Case*>& cs, int w, bool sg, const std::string& deflt) {
+    const int lv = lvl();
+    const int N = (int)cs.size();
+    if (lv < 1 || N < 4) return false;
+    const int mask = w == 1 ? 0xFF : 0xFFFF;
+    std::vector<std::pair<int, Stmt::Case*>> k;                    // value in the order the type compares them (signed: as a negative number)
+    for (auto* c : cs) { int v = c->cv & mask; k.push_back({sg ? (w == 1 ? (int)(int8_t)v : (int)(int16_t)v) : v, c}); }
+    std::sort(k.begin(), k.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    const int lo = k.front().first, R = k.back().first - lo + 1;
+    if (R > 128) return false;
+    const bool wide = w == 2;
+    const int tableBytes = 20 + 2 * R + (wide ? ((lo & 0xFFFF) ? 11 : 6) : ((lo & 0xFF) ? 0 : -2));
+    bool use;
+    if (lv >= 3) use = N >= (wide ? 8 : 9) && R <= 3 * N;         // speed: the chain averages 8 * N + 16 T-states (12 * N + 24 for 16 bits), the table 88 (about 120)
+    else if (lv == 2) use = N >= (wide ? 10 : 12) && R <= 2 * N;
+    else use = tableBytes < (wide ? 10 : 4) * N;                  // -O1: only when it is smaller than the chain
+    if (!use) return false;
+    const std::string tbl = newL("tab");
+    if (wide) {
+      if (lo & 0xFFFF) { I("LD", "A", "L"); I("SUB", n8(lo)); I("LD", "L", "A"); I("LD", "A", "H"); I("SBC", "A", n8(lo >> 8)); J("NZ", deflt); I("LD", "A", "L"); }
+      else { I("LD", "A", "H"); I("OR", "A"); J("NZ", deflt); I("LD", "A", "L"); }
+    } else if (lo & 0xFF) I("SUB", n8(lo));
+    I("CP", std::to_string(R));
+    J("NC", deflt);
+    I("ADD", "A", "A");
+    I("LD", "E", "A");
+    I("LD", "D", "0");
+    I("LD", "HL", tbl);
+    I("ADD", "HL", "DE");
+    I("LD", "E", "(HL)");
+    I("INC", "HL");
+    I("LD", "D", "(HL)");
+    I("EX", "DE", "HL");
+    I("JP", "(HL)");
+    L(tbl);
+    std::string row;
+    for (int i = 0; i < R; i++) {
+      std::string t = deflt;
+      for (auto& p : k) if (p.first == lo + i) t = caseLabel.at(p.second);
+      row += (row.empty() ? "" : ", ") + t;
+      if ((i & 7) == 7 || i + 1 == R) { I("DW", row); row.clear(); }
+    }
+    return true;
+  }
+
+  // Sparse cases of a byte: compare with the middle one, go to its half (`CP k ; JP Z,case ; JP C,lower`), three or fewer are compared one by one.
+  // A signed byte gets 0x80 added first, which puts -128..127 in the order of 0..255.
+  void searchRange(const std::vector<std::pair<int, Stmt::Case*>>& k, int l, int r, const std::string& deflt) {
+    const int n = r - l;
+    if (n <= 3) {
+      for (int i = l; i < r; i++) { I("CP", n8(k[i].first)); J("Z", caseLabel.at(k[i].second)); }
+      J("", deflt);
+      return;
+    }
+    const int m = l + n / 2;
+    const std::string low = newL();
+    I("CP", n8(k[m].first));
+    J("Z", caseLabel.at(k[m].second));
+    J("C", low);
+    searchRange(k, m + 1, r, deflt);
+    L(low);
+    searchRange(k, l, m, deflt);
+  }
+
+  bool switchSearch(const std::vector<Stmt::Case*>& cs, bool sg, const std::string& deflt) {
+    const int lv = lvl(), N = (int)cs.size();
+    if (lv < 2 || N < (lv >= 3 ? 8 : 12)) return false;
+    std::vector<std::pair<int, Stmt::Case*>> k;
+    for (auto* c : cs) k.push_back({(c->cv + (sg ? 0x80 : 0)) & 0xFF, c});
+    std::sort(k.begin(), k.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    if (sg) I("ADD", "A", "0x80");
+    searchRange(k, 0, (int)k.size(), deflt);
+    return true;
+  }
+
   void genSwitch(Stmt::Switch* sw) {
     Type* t = sw->cond->ty;
     int w = W(t);
     std::string end = newL();
     std::string deflt = end;
     gen(sw->cond.get());
+    std::vector<Stmt::Case*> plain;
     for (auto* c : sw->cases) {
       std::string lbl = newL("case");
       caseLabel[c] = lbl;
-      if (c->isDefault) { deflt = lbl; continue; }
-      if (w == 1) { I("CP", n8(c->cv)); J("Z", lbl); }
-      else {
-        std::string nx = newL();
-        I("LD", "A", "L"); I("CP", n8(c->cv)); J("NZ", nx);
-        I("LD", "A", "H"); I("CP", n8(c->cv >> 8)); J("Z", lbl);
-        L(nx);
-      }
+      if (c->isDefault) deflt = lbl; else plain.push_back(c);
     }
-    J("", deflt);
+    if ((w == 1 || w == 2) && switchTable(plain, w, t->isSigned(), deflt)) {}
+    else if (w == 1 && switchSearch(plain, t->isSigned(), deflt)) {}
+    else {
+      for (auto* c : plain) {
+        const std::string& lbl = caseLabel.at(c);
+        if (w == 1) { I("CP", n8(c->cv)); J("Z", lbl); }
+        else {
+          std::string nx = newL();
+          I("LD", "A", "L"); I("CP", n8(c->cv)); J("NZ", nx);
+          I("LD", "A", "H"); I("CP", n8(c->cv >> 8)); J("Z", lbl);
+          L(nx);
+        }
+      }
+      J("", deflt);
+    }
     breakL.push_back(end);
     genStmt(sw->body.get());
     breakL.pop_back();
@@ -1463,16 +1668,29 @@ private:
     while (std::getline(ss, line)) {
       line = Trim(line);
       if (line.empty()) continue;
-      for (auto& r : a->refs) {
-        std::string pat = "{" + r.first + "}";
-        std::string rep;
-        Symbol* s = r.second;
-        if (s->kind == Symbol::GLOBAL) rep = s->hasAddr ? hex16((int)s->addr) : s->label;
-        else if (s->kind == Symbol::FUNC) rep = s->fn->label;
-        else rep = "IX+" + std::to_string(s->off);
-        size_t p;
-        while ((p = line.find(pat)) != std::string::npos) line.replace(p, pat.size(), rep);
+      std::string res;                                                  // {name} is replaced outside comments, strings and 'c'
+      for (size_t i = 0; i < line.size();) {
+        if (size_t j = Utils::AsmSkip(line, i); j > i) { res += line.substr(i, j - i); i = j; continue; }
+        size_t e;
+        if (line[i] == '{' && (e = line.find('}', i)) != std::string::npos) {
+          const std::string n = Trim(line.substr(i + 1, e - i - 1));
+          Symbol* s = nullptr;
+          for (auto& r : a->refs) if (r.first == n) s = r.second;
+          if (s) {
+            std::string rep;
+            if (s->kind == Symbol::GLOBAL && !s->reg.empty()) {            // `#pragma reg`: the register itself
+              if (s->reg != "IY") throw std::runtime_error(Diag::where(a->tok->line, a->tok->col) + ": error: {" + n + "} lives in " + s->reg + ", which the assembler has no name for; write the opcode bytes (DB 0xFD, ...) or keep the variable in IY");
+              rep = "IY";
+            }
+            else if (s->kind == Symbol::GLOBAL) rep = s->hasAddr ? hex16((int)s->addr) : s->label;
+            else if (s->kind == Symbol::FUNC) rep = s->fn->label;
+            else rep = "IX+" + std::to_string(s->off);
+            res += rep; i = e + 1; continue;
+          }
+        }
+        res += line[i++];
       }
+      line = res;
       bool isLabel = line.back() == ':';
       RAW(isLabel ? line : "  " + line);
     }
@@ -1492,22 +1710,511 @@ private:
       if ((c.lvl >= 0 ? c.lvl : fnLvl()) < 3) continue;
       if (c.kind != Ins::NORMAL || c.op != "CALL" || !c.b.empty() || code[i + 1].kind != Ins::NORMAL || code[i + 1].op != "RET" || !code[i + 1].a.empty()) continue;
       c.op = "JP";
+      code.erase(code.begin() + i + 1);                          // the RET behind it can not be reached any more
     }
+  }
+
+  // ---------------------------------------------------------------- -O3: copies of a function for constant arguments
+  // `emit(1, x)` where `emit(uint8_t mode, uint8_t v)` branches on `mode`: the call gets a copy of the function with `LD A,1` in front of its (not yet
+  // optimised) code, the optimiser folds the constant through it. The generic function stays. A copy is made when the weighted T-states it saves
+  // (loops count x8) outweigh its size, a call in a loop pays more attention than one outside.
+  struct CloneSrc { std::vector<Ins> pre; int level = 0; Opt::M back = 0; bool framed = false; int T = 0, B = 0; };
+  struct CloneRes { std::vector<Ins> code; std::string label, name; int T = 0, B = 0; uint32_t clob = 0; bool ok = false, emitted = false; FuncInfo* fn = nullptr; };
+  std::map<FuncInfo*, CloneSrc> cloneSrc;
+ public:
+  std::map<std::string, std::pair<int, int>> fnCost;      // function label -> weighted T-states, bytes of its final code
+ private:
+  std::map<std::string, CloneRes> cloneCache;
+  std::map<FuncInfo*, int> cloneCount;
+  std::vector<CloneRes*> cloneOrder;                      // the copies that are emitted, in the order they were made
+  std::deque<FuncInfo> cloneInfos;                         // one per copy, for --map
+  struct CloneOut { FuncInfo* fi; std::string text; uint32_t bytes; bool approx; };
+
+  static int weightedT(const std::vector<Ins>& v, int* bytes) {
+    const int n = (int)v.size();
+    std::vector<int> depth(n, 0);
+    std::map<std::string, int> at;
+    for (int i = 0; i < n; i++) if (v[i].kind == Ins::LABEL) at[v[i].op] = i;
+    std::map<int, int> loopEnd;                                    // loop head -> its last back edge: two jumps back to one label are one loop, not two nested ones
+    for (int j = 0; j < n; j++) if (v[j].kind == Ins::BRANCH && !v[j].b.empty()) { auto it = at.find(v[j].b); if (it != at.end() && it->second <= j) { int& e = loopEnd[it->second]; e = std::max(e, j); } }
+    for (auto& l : loopEnd) for (int k = l.first; k <= l.second; k++) depth[k]++;
+    long t = 0; int b = 0;
+    for (int i = 0; i < n; i++) { int w = 1; for (int d = 0; d < std::min(depth[i], 2); d++) w *= 8; t += (long)Opt::tstates(v[i]) * w; b += Opt::bytesOf(v[i]); }
+    if (bytes) *bytes = b;
+    return (int)std::min<long>(t, 1000000);
+  }
+  static int siteWeight(const std::vector<Ins>& v, size_t i) {
+    std::map<std::string, size_t> at;
+    for (size_t k = 0; k < v.size(); k++) if (v[k].kind == Ins::LABEL) at[v[k].op] = k;
+    std::set<size_t> heads;                                         // the loops that contain the site, a loop with two jumps back counts once
+    for (size_t j = i; j < v.size(); j++) if (v[j].kind == Ins::BRANCH && !v[j].b.empty()) { auto it = at.find(v[j].b); if (it != at.end() && it->second < i) heads.insert(it->second); }
+    const int depth = (int)heads.size();
+    int w = 1; for (int d = 0; d < std::min(depth, 2); d++) w *= 8;
+    return w;
+  }
+  static Opt::M regsMask(const std::string& r) {
+    Opt::M m = 0;
+    for (char ch : r) { int ri = Opt::regIndex(std::string(1, ch)); if (ri >= 0) m |= Opt::bitOf(ri); }
+    return m;
+  }
+  // the immediate that the argument register holds when the CALL at v[i] is reached (straight line code in front of it)
+  static bool argConst(const std::vector<Ins>& v, size_t i, const std::string& reg, int& val) {
+    const Opt::M mask = regsMask(reg);
+    for (size_t j = i; j-- > 0;) {
+      const Ins& c = v[j];
+      if (c.kind != Ins::NORMAL || c.op == "CALL" || c.op == "RST" || c.op == "RET" || c.op == "JP") return false;
+      const Opt::Eff e = Opt::effects(c);
+      if (e.unknown) return false;
+      if (e.wr & mask) return c.op == "LD" && c.a == reg && !c.vol && Opt::parseNum(c.b, val);
+    }
+    return false;
+  }
+  Opt::M backMask(FuncInfo* f) {
+    if (f->isNaked || f->isInterrupt || (f->decl && f->decl->bind.bound)) return Opt::REG8;
+    if (f->ret && f->ret->isVoid()) return 0;
+    if (f->ret && f->ret->isScalar() && f->ret->width() == 1) return Opt::rA;
+    if (f->ret && f->ret->isScalar() && f->ret->width() == 2) return Opt::rH | Opt::rL;
+    return Opt::rA | Opt::rH | Opt::rL;
+  }
+
+  void noteCloneSource(int runLevel) {
+    if (runLevel < 3 || !fn || fn->isNaked || fn->isInterrupt || (fn->decl && fn->decl->bind.bound) || fn->name == "main" || fn->name == "setup" || fn->params.empty() || fn->params.size() > 3 || regShadow || regIY || fnShadow) return;
+    for (auto* ps : fn->params) if (!ps->type || !ps->type->isScalar() || ps->type->isFloat() || W(ps->type) == 3) return;
+    if (code.empty() || code[0].kind != Ins::LABEL || code[0].op != fn->label) return;
+    for (auto& c : code) {
+      if (c.kind == Ins::RAW) return;
+      if (c.kind == Ins::NORMAL && c.op == "CALL" && (c.a == fn->label || c.b == fn->label)) return;           // recursive
+    }
+    CloneSrc cs;
+    cs.pre = code; cs.level = runLevel; cs.back = backMask(fn); cs.framed = fn->frame > 0;
+    cloneSrc[fn] = cs;
+  }
+  void recordCloneSource() {
+    auto it = cloneSrc.find(fn);
+    if (it == cloneSrc.end() || !it->second.pre.size()) return;
+    it->second.T = weightedT(code, &it->second.B);
+  }
+
+  // build (or find) the copy of `F` for the constant arguments `consts` (register -> text of the value)
+  CloneRes* makeClone(FuncInfo* F, const std::vector<std::pair<std::string, std::string>>& consts) {
+    std::string key = F->label;
+    for (auto& k : consts) key += "|" + k.first + "=" + k.second;
+    auto it = cloneCache.find(key);
+    if (it != cloneCache.end()) return &it->second;
+    CloneRes& res = cloneCache[key];
+    const CloneSrc& cs = cloneSrc[F];
+    if (cloneCount[F] >= 4) return &res;
+    std::vector<Ins> cl = cs.pre;
+    const std::string label = F->label + "_c" + std::to_string(cloneCount[F] + 1);
+    if (funcByLabel.count(label)) return &res;
+    std::map<std::string, std::string> rn;
+    for (auto& c : cl) if (c.kind == Ins::LABEL) {
+      if (c.op == F->label) rn[c.op] = label;
+      else if (c.op.compare(0, F->label.size() + 2, F->label + "__") == 0) rn[c.op] = label + c.op.substr(F->label.size());
+      else return &res;
+    }
+    for (auto& c : cl) {
+      if (c.kind == Ins::LABEL) c.op = rn[c.op];
+      else if (c.kind == Ins::BRANCH) { auto r = rn.find(c.b); if (r != rn.end()) c.b = r->second; }
+      else if (c.kind == Ins::NORMAL) { auto r = rn.find(c.a); if (r != rn.end()) c.a = r->second; r = rn.find(c.b); if (r != rn.end()) c.b = r->second; }
+    }
+    std::vector<Ins> loads;
+    for (auto& k : consts) { Ins l; l.op = "LD"; l.a = k.first; l.b = k.second; l.lvl = cl[0].lvl; loads.push_back(l); }
+    cl.insert(cl.begin() + 1, loads.begin(), loads.end());
+    FuncInfo* sv = fn;
+    fn = F;
+    peephole(cl);
+    Opt::run(cl, cs.level, fnLvl(), cs.back, cs.framed && !F->isNaked && !F->isInterrupt);
+    peephole(cl);
+    if (cs.level >= 3) { std::swap(code, cl); tailCalls(); std::swap(code, cl); }
+    fn = sv;
+    res.code = cl; res.label = label; res.name = F->name;
+    res.T = weightedT(cl, &res.B);
+    res.clob = Opt::written(cl);
+    return &res;
+  }
+
+  void cloneCalls(int runLevel) {
+    if (runLevel < 3 || regShadow || regIY || fnShadow || !fn || fn->isNaked || fn->isInterrupt) return;
+    if (funcByLabel.empty()) for (auto* f : sema.funcs) if (!f->label.empty()) funcByLabel[f->label] = f;
+    bool changed = false;
+    for (size_t i = 0; i < code.size(); i++) {
+      Ins& c = code[i];
+      if (c.kind != Ins::NORMAL || c.op != "CALL" || !c.b.empty() || c.vol) continue;
+      auto fi = funcByLabel.find(c.a);
+      if (fi == funcByLabel.end() || fi->second == fn) continue;
+      FuncInfo* F = fi->second;
+      auto sit = cloneSrc.find(F);
+      if (sit == cloneSrc.end() || !sit->second.T) continue;
+      std::vector<std::pair<std::string, std::string>> consts;
+      Opt::M cm = 0;
+      for (size_t k = 0; k < F->type->params.size(); k++) {
+        Type* pt = F->type->params[k];
+        const int w = W(pt);
+        const std::string reg = slotReg((int)k, w);
+        int val;
+        if (!argConst(code, i, reg, val)) continue;
+        consts.push_back({reg, std::to_string(w == 1 ? (val & 0xFF) : (val & 0xFFFF))});
+        cm |= regsMask(reg);
+      }
+      if (consts.empty()) continue;
+      CloneRes* r = makeClone(F, consts);
+      if (r->label.empty()) continue;
+      const CloneSrc& cs = sit->second;
+      const int saved = cs.T - r->T;
+      if (!r->ok) {
+        // worth it? the saving per call, weighted by the loops around this call and inside the function, against the bytes of the copy
+        if (saved < 12 || r->B > cs.B + 2) continue;
+        if ((long)saved * siteWeight(code, i) < 6L * r->B) continue;
+        r->ok = true; cloneCount[F]++;
+      }
+      c.a = r->label;
+      if (c.usesKnown) c.uses &= ~cm;
+      c.clob = r->clob; c.clobKnown = true;
+      if (!r->emitted) { r->emitted = true; r->fn = F; cloneOrder.push_back(r); }
+      changed = true;
+    }
+    if (changed) {
+      Opt::run(code, runLevel, fnLvl(), backMask(fn), fn->frame > 0);
+      peephole(code);
+    }
+  }
+
+  static int actualFrame(const std::vector<Ins>& v) {
+    for (size_t i = 0; i + 1 < v.size(); i++)
+      if (v[i].kind == Ins::NORMAL && v[i].op == "PUSH" && v[i].a == "IX" && v[i + 1].kind == Ins::NORMAL && v[i + 1].op == "LD" && v[i + 1].a == "IX") {
+        int x; if (Opt::parseNum(v[i + 1].b, x)) return (65536 - (x & 0xFFFF)) & 0xFFFF;
+        return 0;
+      }
+    return 0;
   }
 
   void flushCode() {
     peephole(code);
     const int runLevel = std::max(fnLvl(), maxStmtLvl);              // the clean-up works on the whole function: the highest level in it
+    if (runLevel >= 1) resolveClobbers();
+    noteCloneSource(runLevel);
     if (runLevel >= 1) {
       // what a caller expects back: A / HL; interrupt, naked and hand named functions are entered and left by your own asm
       bool own = fn && (fn->isNaked || fn->isInterrupt || (fn->decl && fn->decl->bind.bound));
-      Opt::run(code, runLevel, fnLvl(), own ? Opt::REG8 : (Opt::rA | Opt::rH | Opt::rL), fn && fn->frame > 0 && !fn->isNaked && !fn->isInterrupt);
+      Opt::M back = Opt::rA | Opt::rH | Opt::rL;                    // the value comes back in A (8 bit), HL (16 bit); nothing is expected from a void function
+      if (fn && fn->ret && fn->ret->isVoid()) back = 0;
+      else if (fn && fn->ret && fn->ret->isScalar() && fn->ret->width() == 1) back = Opt::rA;
+      else if (fn && fn->ret && fn->ret->isScalar() && fn->ret->width() == 2) back = Opt::rH | Opt::rL;
+      Opt::run(code, runLevel, fnLvl(), own ? Opt::REG8 : back, fn && fn->frame > 0 && !fn->isNaked && !fn->isInterrupt);
       peephole(code);
     }
+    if (runLevel >= 3) cloneCalls(runLevel);
     if (runLevel >= 3) tailCalls();
+    recordCloneSource();
+    if (fn) { int b = 0; const int t = weightedT(code, &b); fnCost[fn->label] = {t, b}; }       // what the function costs (loop weighted T-states, bytes): Compile compares builds with and without a promotion
+    if (fn && !fn->isNaked && !fn->isInterrupt && fn->frame > 0) fn->frame = actualFrame(code);          // --map: the frame the optimiser left (none when every slot moved to a register)
+    if (fn) {                                                         // what callers may rely on: B C D E H L that this code never writes survive the call
+      fn->clobber = Opt::REG8 | Opt::IYB; fn->clobKnown = false;
+      if (runLevel >= 1 && !fnShadow && !fn->isNaked && !fn->isInterrupt && !(fn->decl && fn->decl->bind.bound)) { fn->clobber = Opt::written(code); fn->clobKnown = true; }
+    }
+    if (regShadow) expandShadow();
+    if (regIY) for (auto& c : code) if (c.kind == Ins::NORMAL) {         // `#pragma reg`: the real register names (see regName)
+      c.a.erase(std::remove(c.a.begin(), c.a.end(), '~'), c.a.end());
+      c.b.erase(std::remove(c.b.begin(), c.b.end(), '~'), c.b.end());
+      undocumented(c);
+    }
     relax(code);
-    for (auto& c : code) out += insText(c) + "\n";
+    for (auto& c : code) {
+      out += insText(c) + "\n";
+      if (!opt.map) continue;                                                       // --map: the size of what is emitted
+      switch (c.kind) {
+        case Ins::LABEL: break;
+        case Ins::RAW: { bool k = true; fnBytes += InsUtil::estimate(c.op, k); if (!k) fnApprox = true; break; }
+        case Ins::NORMAL: { int s = InsUtil::size(c.op, c.a, c.b); if (s < 0) fnApprox = true; else fnBytes += s; break; }
+        case Ins::BRANCH: fnBytes += c.op == "DJNZ" ? (c.isLong ? 4 : 2) : (c.isLong ? 3 : 2); break;
+      }
+    }
     code.clear();
+  }
+
+  // ---- --map: the report
+  static std::string padL(const std::string& s, size_t w) { return s.size() >= w ? s : std::string(w - s.size(), ' ') + s; }
+  static std::string padR(const std::string& s, size_t w) { return s.size() >= w ? s : s + std::string(w - s.size(), ' '); }
+
+  // worst case stack the function needs: its frame, the saved IX, the return address, and the deepest callee. Library routines are not counted.
+  int stackOf(FuncInfo* f, std::set<FuncInfo*>& path, bool& recursive) {
+    if (!path.insert(f).second) { recursive = true; return 0; }
+    int deepest = 0;
+    for (auto* g : f->callees) if (g->defined) deepest = std::max(deepest, stackOf(g, path, recursive));
+    path.erase(f);
+    const bool framed = f->frame > 0 && !f->isNaked;
+    return (framed ? f->frame + 2 : 0) + 2 + deepest;
+  }
+
+  std::string mapReport(const std::set<FuncInfo*>& live, const std::set<std::string>& rtDone, const std::vector<std::string>& asmIncludes) {
+    (void)live;
+    std::string r;
+    char buf[160];
+    auto hex = [&](uint32_t v) { snprintf(buf, sizeof buf, "0x%04X", v & 0xFFFF); return std::string(buf); };
+    r += ";; zazy memory report" + (opt.source.empty() ? std::string() : " of " + opt.source) + "\n";
+    r += ";; level -O" + std::to_string(opt.optLevel) + (opt.bare ? ", --bare" : "") + (useHeap ? ", globals in the heap" : ", globals at " + hex(opt.dataBase)) + "\n";
+
+    // code
+    r += "\n== CODE: what the compiler emitted, in the order it is assembled (offsets count from the first function)\n";
+    r += "   '+' after a size: the function has hand written asm of a size that is not known here\n\n";
+    r += "  offset    bytes  frame  stack  function\n";
+    uint32_t total = mapHead;
+    bool approxAll = mapHeadApprox;
+    std::set<FuncInfo*> noPath;
+    for (auto& m : mapFns) {
+      bool rec = false;
+      std::set<FuncInfo*> path;
+      int st = stackOf(m.fi, path, rec);
+      // is the function part of a call cycle?
+      bool self = false;
+      { std::set<FuncInfo*> seen; std::vector<FuncInfo*> work(m.fi->callees.begin(), m.fi->callees.end());
+        while (!work.empty() && !self) { FuncInfo* g = work.back(); work.pop_back(); if (g == m.fi) { self = true; break; } if (g->defined && seen.insert(g).second) for (auto* h : g->callees) work.push_back(h); } }
+      std::string flags = std::string(m.fi->isInterrupt ? " [interrupt]" : "") + (m.fi->isNaked ? " [naked]" : "") + (self ? " [recursive: the stack grows with the depth]" : rec ? " [calls recursive code]" : "");
+      if (m.fi->clobKnown) {                                  // -O1 and up: the registers a caller cannot rely on
+        std::string d;
+        static const char* nm[7] = {"A", "B", "C", "D", "E", "H", "L"};
+        const uint32_t k = m.fi->clobber;
+        auto both = [&](int x, int y) { return (k & Opt::bitOf(x)) && (k & Opt::bitOf(y)); };
+        if (k & Opt::bitOf(0)) d += " A";
+        for (int i : {1, 3, 5}) {
+          if (both(i, i + 1)) d += std::string(" ") + nm[i] + nm[i + 1];
+          else { if (k & Opt::bitOf(i)) d += std::string(" ") + nm[i]; if (k & Opt::bitOf(i + 1)) d += std::string(" ") + nm[i + 1]; }
+        }
+        if (k & Opt::IYB) d += " IY";
+        flags += "  [destroys:" + (d.empty() ? std::string(" nothing") : d) + "]";
+      }
+      r += "  " + hex(m.at) + "  " + padL(std::to_string(m.bytes) + (m.approx ? "+" : ""), 7) + "  " + padL(std::to_string(m.fi->frame), 5) + "  " + padL(std::to_string(st), 5) + "  " + m.fi->name +
+           (m.fi->label != m.fi->name && m.fi->label != "@" + m.fi->name ? "  (" + m.fi->label + ")" : "") + flags + "\n";
+      total += m.bytes; approxAll = approxAll || m.approx;
+    }
+    if (mapHead) r += "  head asm " + std::to_string(mapHead) + (mapHeadApprox ? "+" : "") + " bytes\n";
+    r += "  total code: " + std::to_string(total) + (approxAll ? "+" : "") + " bytes\n";
+    r += "  stack = worst case in bytes with the callees; library routines and interrupt pushes are not counted\n";
+
+    // runtime
+    r += "\n== RUNTIME ROUTINES linked in (built into the compiler)\n";
+    uint32_t rtTotal = 0;
+    bool rtApprox = false;
+    for (auto& n : rtDone) {
+      auto* rt = Runtime::find(n);
+      if (!rt) continue;
+      uint32_t b = 0; bool known = true;
+      size_t p = 0;
+      while (p <= rt->text.size()) {
+        size_t e = rt->text.find('\n', p);
+        if (e == std::string::npos) e = rt->text.size();
+        b += InsUtil::estimate(rt->text.substr(p, e - p), known);
+        p = e + 1;
+      }
+      rtTotal += b; rtApprox = rtApprox || !known;
+      r += "  " + padL(std::to_string(b) + (known ? "" : "+"), 7) + "  " + n + "\n";
+    }
+    if (rtDone.empty()) r += "  (none)\n"; else r += "  total runtime: " + std::to_string(rtTotal) + (rtApprox ? "+" : "") + " bytes\n";
+    if (!asmIncludes.empty()) {
+      r += "  assembled from files (sizes are in the assembler's .sym):";
+      for (auto& a : asmIncludes) if (!a.empty() && a[0] != '\x01') r += " " + a;
+      r += "\n";
+    }
+
+    // data
+    r += "\n== VARIABLES\n";
+    uint32_t ram = 0, dataB = 0, bssB = 0, romB = 0;
+    std::vector<std::string> wheres;
+    size_t ww = 5, sw = 4;                                                            // column widths: the widest entry, so the table never shifts
+    for (auto& v : mapVars) {
+      std::string where = v.where;
+      if (!useHeap && (where.compare(0, 5, ".data") == 0 || where.compare(0, 4, ".bss") == 0)) {
+        uint32_t off = (uint32_t)std::stoul(where.substr(where.find('+') + 1));
+        where += " (" + hex(opt.dataBase + off + (where[1] == 'b' ? dataSizeV : 0)) + ")";
+      }
+      ww = std::max(ww, where.size()); sw = std::max(sw, std::to_string(v.size).size());
+      wheres.push_back(where);
+    }
+    r += "  " + padR("where", ww) + "  " + padL("size", sw) + "  name\n";
+    size_t vi = 0;
+    for (auto& v : mapVars) {
+      const std::string& where = wheres[vi++];
+      r += "  " + padR(where, ww) + "  " + padL(std::to_string(v.size), sw) + "  " + v.name + "\n";
+      if (v.where.compare(0, 5, ".data") == 0) { dataB += v.size; ram += v.size; }
+      else if (v.where.compare(0, 4, ".bss") == 0) { bssB += v.size; ram += v.size; }
+      else if (v.where == "rom") romB += v.size;
+    }
+    if (mapVars.empty()) r += "  (none)\n";
+    uint32_t strB = 0;
+    for (auto& s : sema.strings) strB += (uint32_t)s.size() + 1;
+    r += "\n  .data " + std::to_string(dataB) + " bytes (also kept as an image in ROM, copied at start up)   .bss " + std::to_string(bssB) + " bytes\n";
+    r += "  read only data " + std::to_string(romB) + " bytes,  " + std::to_string(sema.strings.size()) + " string(s) " + std::to_string(strB) + " bytes\n";
+    if (useHeap && needMem) r += "  the globals are taken from the heap at start up (" + std::to_string(dataB + bssB) + " bytes)\n";
+    else if (!useHeap) r += "  RAM used by globals: " + hex(opt.dataBase) + " .. " + hex(opt.dataBase + dataB + bssB - (dataB + bssB ? 1 : 0)) + "\n";
+
+    // totals
+    r += "\n== TOTALS\n";
+    r += "  program image (code + runtime + ROM data + .data image + strings): about " + std::to_string(total + rtTotal + romB + dataB + strB) + (approxAll || rtApprox ? "+" : "") + " bytes\n";
+    r += "  RAM for globals: " + std::to_string(ram) + " bytes\n";
+    int worst = 0; std::string worstName;
+    for (auto& m : mapFns) {
+      if (m.fi->name != "main" && m.fi->name != "setup") continue;
+      bool rec = false; std::set<FuncInfo*> path;
+      int st = stackOf(m.fi, path, rec);
+      if (st > worst) { worst = st; worstName = m.fi->name; }
+    }
+    if (!worstName.empty()) r += "  stack: " + std::to_string(worst) + " bytes from " + worstName + " (library routines and interrupts come on top)\n";
+    return r;
+  }
+
+  // ---- --map: what the report is made from
+  struct MapFn { FuncInfo* fi; uint32_t at, bytes; bool approx; };
+  struct MapVar { std::string name, where; uint32_t size; };
+  std::vector<MapFn> mapFns;
+  std::vector<MapVar> mapVars;
+  uint32_t fnBytes = 0, mapOff = 0, mapHead = 0;
+  bool fnApprox = false, mapHeadApprox = false;
+
+  // a variable in BC' / DE' / HL' / B' .. L' (spelled ~BC' ...): the instruction is wrapped in EXX .. EXX, which swaps the bank
+  // for its duration. EXX changes no flag and A is not part of the bank, so the other operand has to be A, an immediate value or
+  // nothing (PUSH / POP carry a pair to and from the main bank through the stack): the code generator only writes those.
+  void expandShadow() {
+    std::vector<Ins> o;
+    o.reserve(code.size());
+    for (auto& c : code) {
+      const bool sa = c.kind == Ins::NORMAL && shadowOpd(c.a), sb = c.kind == Ins::NORMAL && shadowOpd(c.b);
+      if (!sa && !sb) { o.push_back(c); continue; }
+      const std::string& other = sa ? c.b : c.a;
+      const bool plain = other.empty() || other == "A" || (!InsUtil::isReg8(other) && !InsUtil::isReg16(other) && other[0] != '(' && !shadowOpd(other));
+      if (!plain || (sa && sb)) internal("a register variable in the shadow bank cannot be used in '" + c.op + " " + c.a + (c.b.empty() ? "" : ", " + c.b) + "'");
+      fnShadow = true;
+      Ins e; e.kind = Ins::NORMAL; e.op = "EXX"; e.vol = c.vol;
+      if (opt.comments) e.cmt = "Shadow bank on for " + (sa ? c.a : c.b).substr(1);
+      Ins x = e; x.cmt = opt.comments ? "Back to the main bank" : "";
+      Ins m = c;
+      m.a.erase(std::remove(m.a.begin(), m.a.end(), '~'), m.a.end());
+      m.b.erase(std::remove(m.b.begin(), m.b.end(), '~'), m.b.end());
+      for (auto* s : {&m.a, &m.b}) if (!s->empty() && s->back() == '\'') s->pop_back();
+      // two accesses in a row: the EXX that closes the first one and the one that opens the second cancel out
+      if (!o.empty() && o.back().kind == Ins::NORMAL && o.back().op == "EXX" && !o.back().vol && !e.vol) o.pop_back();
+      else o.push_back(e);
+      o.push_back(m); o.push_back(x);
+    }
+    code.swap(o);
+  }
+  bool fnShadow = false;                                 // the function being emitted uses a shadow register variable
+
+  // IYH / IYL and EX (SP),IX: opcodes the assembler has no mnemonic for, written as the bytes with the instruction as the comment
+  void undocumented(Ins& c) {
+    static const std::map<std::string, int> r8 = {{"B", 0}, {"C", 1}, {"D", 2}, {"E", 3}, {"A", 7}};
+    auto half = [](const std::string& x) { return x == "IYH" ? 4 : x == "IYL" ? 5 : -1; };
+    auto hex = [](int v) { char b[8]; snprintf(b, sizeof b, "0x%02X", v & 0xFF); return std::string(b); };
+    std::vector<std::string> bytes;
+    int ha = half(c.a), hb = half(c.b);
+    const std::string& o = c.op;
+    if (o == "EX" && c.a == "(SP)" && c.b == "IX") bytes = {"0xDD", "0xE3"};
+    else if (ha < 0 && hb < 0) return;
+    else if (o == "LD" && ha >= 0 && r8.count(c.b)) bytes = {"0xFD", hex(0x40 | (ha << 3) | r8.at(c.b))};
+    else if (o == "LD" && ha >= 0 && hb < 0) bytes = {"0xFD", hex(ha == 4 ? 0x26 : 0x2E), c.b};
+    else if (o == "LD" && hb >= 0 && r8.count(c.a)) bytes = {"0xFD", hex(0x40 | (r8.at(c.a) << 3) | hb)};
+    else if ((o == "INC" || o == "DEC") && ha >= 0) bytes = {"0xFD", hex((o == "INC" ? 0x04 : 0x05) | (ha << 3))};
+    else {
+      static const std::map<std::string, int> alu = {{"ADD", 0x80}, {"ADC", 0x88}, {"SUB", 0x90}, {"SBC", 0x98}, {"AND", 0xA0}, {"XOR", 0xA8}, {"OR", 0xB0}, {"CP", 0xB8}};
+      auto it = alu.find(o);
+      bool acc = o == "ADD" || o == "ADC" || o == "SBC";
+      int h = acc ? (c.a == "A" ? hb : -1) : ha;
+      if (it == alu.end() || h < 0) internal("IYH / IYL cannot be used as '" + o + " " + c.a + (c.b.empty() ? "" : ", " + c.b) + "'");
+      bytes = {"0xFD", hex(it->second | h)};
+    }
+    std::string text = c.op + (c.a.empty() ? "" : " " + c.a) + (c.b.empty() ? "" : ", " + c.b);
+    c.cmt = text + (c.cmt.empty() ? "" : "  " + c.cmt);
+    c.op = "DB"; c.b.clear(); c.a.clear();
+    for (size_t i = 0; i < bytes.size(); i++) c.a += (i ? ", " : "") + bytes[i];
+  }
+
+  // ---- what a callee destroys (-O1 and up): the register contract of an extern binding, the code of a function that is generated already
+  //      (callees are generated before their callers, see generate()), the routines of Runtime.h, the compiler's own RST 0x20
+  std::map<std::string, uint32_t> rtClobCache;
+  uint32_t rtClobber(const std::string& name, int depth = 0) {
+    static const uint32_t ALLB = Opt::REG8 | Opt::IYB;
+    auto it = rtClobCache.find(name);
+    if (it != rtClobCache.end()) return it->second;
+    const Runtime::Routine* r = Runtime::find(name);
+    if (!r || depth > 8) return ALLB;
+    rtClobCache[name] = ALLB;                                                      // a cycle (should not exist) stays "everything"
+    std::vector<Ins> v;
+    size_t p = 0;
+    uint32_t m = 0;
+    while (p <= r->text.size()) {
+      size_t e = r->text.find('\n', p);
+      if (e == std::string::npos) e = r->text.size();
+      std::string ln = r->text.substr(p, e - p);
+      p = e + 1;
+      size_t sc = ln.find(';');
+      if (sc != std::string::npos) ln.erase(sc);
+      ln = Trim(ln);
+      if (ln.empty() || ln.back() == ':') continue;
+      size_t sp = ln.find_first_of(" \t");
+      Ins c;
+      c.op = sp == std::string::npos ? ln : ln.substr(0, sp);
+      std::string rest = sp == std::string::npos ? "" : Trim(ln.substr(sp));
+      size_t cm = rest.find(',');
+      c.a = cm == std::string::npos ? rest : Trim(rest.substr(0, cm));
+      if (cm != std::string::npos) c.b = Trim(rest.substr(cm + 1));
+      if (c.op == "JR" || c.op == "JP" || c.op == "DJNZ") {
+        if (c.a == "(HL)" || c.a == "(IX)" || c.a == "(IY)") return rtClobCache[name] = ALLB;
+        c.kind = Ins::BRANCH;
+        if (c.op == "DJNZ") { c.b = c.a; c.a.clear(); } else if (c.b.empty()) { c.b = c.a; c.a.clear(); }
+        v.push_back(c);
+        continue;
+      }
+      if (c.op == "CALL") {
+        std::string lbl = c.b.empty() ? c.a : c.b;
+        c.clob = rtClobber(lbl, depth + 1);
+        c.clobKnown = true;
+      }
+      v.push_back(c);
+    }
+    m = Opt::written(v);
+    return rtClobCache[name] = m;
+  }
+
+  std::map<std::string, FuncInfo*> funcByLabel;
+  // the registers the callee of a CALL / RST may destroy; false = not known
+  bool callClobber(const Ins& c, uint32_t& m) {
+    if (c.kind != Ins::NORMAL || (c.op != "CALL" && c.op != "RST")) return false;
+    if (c.clobKnown) { m = c.clob; return true; }
+    if (c.op == "RST" && opt.bare) {                                               // --bare writes the vectors itself (see generate()): their code is known
+      const long v = strtol(c.a.c_str(), nullptr, 0);
+      if (v == 0x10) { m = 0; return true; }                                       // OUT (0),A
+      if (v == 0x18 || v == 0x20) { m = Opt::rA | Opt::rH | Opt::rL; return true; }  // LD A,(HL) ... INC HL
+    }
+    if (funcByLabel.empty()) for (auto* f : sema.funcs) if (!f->label.empty()) funcByLabel[f->label] = f;
+    const std::string label = c.op == "RST" ? "RST " + c.a : (c.b.empty() ? c.a : c.b);
+    if (c.op == "CALL" && !c.b.empty()) return false;                              // a conditional call
+    auto it = funcByLabel.find(label);
+    if (it != funcByLabel.end()) {
+      FuncInfo* f = it->second;
+      if (f->decl && f->decl->bind.bound) {
+        const auto& bd = f->decl->bind;
+        if (!bd.hasClobber) return false;
+        uint32_t k = 0;
+        auto add = [&](const std::string& n) {
+          for (char ch : n) { int ri = Opt::regIndex(std::string(1, ch)); if (ri >= 0) k |= Opt::bitOf(ri); }       // AF BC DE HL and the single names
+          if (n.find("IY") != std::string::npos) k |= Opt::IYB;
+        };
+        for (auto& n : bd.clobber) add(n);
+        if (!bd.out.empty()) add(bd.out);
+        m = k; return true;
+      }
+      if (f->defined && f->clobKnown) { m = f->clobber; return true; }
+      return false;
+    }
+    if (c.op == "CALL" && (label.compare(0, 4, "@ZZ_") == 0 || label.compare(0, 5, "@ZZC_") == 0) && Runtime::find(label)) { m = rtClobber(label); return true; }
+    return false;
+  }
+  void resolveClobbers() {
+    for (auto& c : code) {
+      uint32_t m;
+      if (c.op == "RST" && c.a == "0x20" && c.cmt.compare(0, 9, "Load the ") == 0) { c.clob = Opt::rA | Opt::rH | Opt::rL; c.clobKnown = true; continue; }   // the compiler's own word load
+      if (callClobber(c, m)) { c.clob = m; c.clobKnown = true; }
+    }
   }
 
   // register pairs touched by code[from..]: operands name them; calls, raw asm and block instructions imply more
@@ -1534,6 +2241,15 @@ private:
       if (c.kind == Ins::LABEL) continue;
       if (c.kind == Ins::BRANCH) { if (c.op == "DJNZ") r.insert("BC"); continue; }
       const std::string& o = c.op;
+      if (fnLvl() >= 1) {                                      // -O1 and up: a callee that is known destroys only what its code writes
+        uint32_t m;
+        if (callClobber(c, m)) {
+          static const char* nm[7] = {"A", "B", "C", "D", "E", "H", "L"};
+          for (int i = 0; i < 7; i++) if (m & Opt::bitOf(i)) addName(nm[i]);
+          if (m & Opt::IYB) r.insert("IY");
+          continue;
+        }
+      }
       if (o == "CALL" || o == "RST") {                         // a bound routine says what it destroys
         const FuncInfo* callee = nullptr;
         for (auto* f : sema.funcs) if (f->label == (o == "CALL" ? c.a : o + " " + c.a)) callee = f;
@@ -1562,6 +2278,7 @@ private:
     retLabel = "@" + fnBase + "__ret";
     breakL.clear(); contL.clear();
     code.clear();
+    fnBytes = 0; fnApprox = false; fnShadow = false;
 
     out += ";;\n;; func " + signature(d) + ";\n";
     if (!d->isNaked) {
@@ -1613,6 +2330,7 @@ private:
     if (fn->isInterrupt) {
       // which register pairs can the body disturb? calls and raw asm can disturb all of them
       std::set<std::string> save = interruptRegs(saveAt);
+      if (regIY) save.erase("IY");                       // a variable lives there: a handler's change of it is meant to stay
       std::vector<Ins> pre, post;
       static const char* order[] = {"AF", "BC", "DE", "HL", "IX", "IY"};
       for (const char* r : order) {
@@ -1628,6 +2346,7 @@ private:
     if (!d->isNaked) I("RET");
     flushCode();
     out += "\n";
+    fn->usesShadow = fnShadow;
   }
 
   // ======================================================================== data
@@ -1648,6 +2367,41 @@ private:
     if (auto* lst = as<Expr::Array>(init)) {
       if (t->isArray()) {
         for (uint32_t i = 0; i < t->count; i++) initItems(t->base, i < lst->elems.size() ? lst->elems[i].get() : nullptr, items);
+      } else if (t->isStruct() && t->sdef->isUnion) {
+        auto& m = t->sdef->members[lst->member];
+        size_t before = items.size();
+        if (m.bitWidth) {                                                       // a bit-field of a union: the value shifted into its unit
+          int32_t cv = lst->elems.empty() || !lst->elems[0]->isConst ? 0 : lst->elems[0]->cv;
+          uint32_t v = ((uint32_t)cv & ((1u << m.bitWidth) - 1)) << m.bitOff;
+          for (uint32_t k = 0; k < m.type->size(); k++) items.push_back({false, "", (int32_t)((v >> (8 * k)) & 0xFF)});
+        } else
+        initItems(m.type, lst->elems.empty() ? nullptr : lst->elems[0].get(), items);
+        size_t have = 0;
+        for (size_t i = before; i < items.size(); i++) have += items[i].word ? 2 : 1;
+        for (; have < t->size(); have++) items.push_back({false, "", 0});
+      } else if (t->isStruct() && t->sdef->hasBits) {
+        // bit-fields share bytes: build the bytes of the struct, members placed at their offsets
+        const uint32_t n = t->size();
+        std::vector<DItem> bytes(n, DItem{false, "", 0});
+        std::vector<char> skip(n, 0);
+        for (size_t i = 0; i < t->sdef->members.size() && i < lst->elems.size(); i++) {
+          const Member& m = t->sdef->members[i];
+          if (!lst->elems[i]) continue;
+          if (m.bitWidth) {
+            uint32_t unit = 0;
+            for (uint32_t k = 0; k < m.type->size(); k++) unit |= (uint32_t)bytes[m.offset + k].v << (8 * k);
+            const uint32_t mask = ((1u << m.bitWidth) - 1) << m.bitOff;
+            int32_t cv = lst->elems[i]->isConst ? lst->elems[i]->cv : 0;
+            unit = (unit & ~mask) | (((uint32_t)cv << m.bitOff) & mask);
+            for (uint32_t k = 0; k < m.type->size(); k++) bytes[m.offset + k].v = (int32_t)((unit >> (8 * k)) & 0xFF);
+          } else {
+            std::vector<DItem> tmp;
+            initItems(m.type, lst->elems[i].get(), tmp);
+            uint32_t pos = m.offset;
+            for (auto& it : tmp) { bytes[pos] = it; if (it.word) { skip[pos + 1] = 1; pos += 2; } else pos++; }
+          }
+        }
+        for (uint32_t k = 0; k < n; k++) if (!skip[k]) items.push_back(bytes[k]);
       } else if (t->isStruct()) {
         for (size_t i = 0; i < t->sdef->members.size(); i++) initItems(t->sdef->members[i].type, i < lst->elems.size() ? lst->elems[i].get() : nullptr, items);
       } else initItems(t, lst->elems[0].get(), items);
@@ -1741,7 +2495,7 @@ private:
     // ROM objects and RAM layout
     std::vector<Symbol*> rom, data, bss;
     for (auto* s : sema.globals) {
-      if (s->hasAddr || s->isExtern) continue;
+      if (s->hasAddr || s->isExtern || !s->reg.empty()) continue;
       Decl::Var* v = s->var;
       if (s->isConst) rom.push_back(s);
       else if (v && v->init) data.push_back(s);
@@ -1749,7 +2503,11 @@ private:
     }
     std::string romKeep;
     romKeep.swap(out);
-    for (auto* s : sema.globals) if (s->hasAddr) equText += s->label + " EQU " + hex16((int)s->addr) + "\n";
+    for (auto* s : sema.globals) if (s->hasAddr) {
+      equText += s->label + " EQU " + hex16((int)s->addr) + "\n";
+      if (opt.map) mapVars.push_back({s->name, "__at " + hex16((int)s->addr), s->type->size()});
+    }
+    if (opt.map) for (auto* s : sema.globals) if (!s->reg.empty()) mapVars.push_back({s->name, "register " + s->reg, (uint32_t)(s->reg == "IY" ? 2 : 1)});
 
     if (!rom.empty()) out += "\n;; Read only data\n";
     for (auto* s : rom) {
@@ -1757,20 +2515,25 @@ private:
       std::vector<DItem> it;
       initItems(s->type, s->var ? s->var->init.get() : nullptr, it);
       printItems(it);
+      if (opt.map) mapVars.push_back({s->name, "rom", s->type->size()});
     }
 
     uint32_t off = 0;
     std::vector<DItem> image;
-    equText += "ZZ_DATA EQU " + hex16((int)opt.dataBase) + "\n";
+    // heap mode: the first _MALLOC of an empty heap returns the address right after the header of the first block; @ZZ_INIT
+    // asks for the memory and checks that it gets exactly that address, so nothing else can be handed out on top of the globals
+    if (!(useHeap && !needMem)) equText += useHeap ? "ZZ_DATA EQU MEMORY_SRAM_ADDR+MEMORY_BLK_HDR\n" : "ZZ_DATA EQU " + hex16((int)opt.dataBase) + "\n";
     for (auto* s : data) {
+      if (opt.map) mapVars.push_back({s->name, ".data +" + std::to_string(off), s->type->size()});
       equText += s->label + " EQU ZZ_DATA+" + std::to_string(off) + "\n";
       initItems(s->type, s->var->init.get(), image);
       off += s->type->size();
     }
     uint32_t dataSize = off;
-    equText += "ZZ_BSS EQU ZZ_DATA+" + std::to_string(dataSize) + "\n";
+    if (!(useHeap && !needMem)) equText += "ZZ_BSS EQU ZZ_DATA+" + std::to_string(dataSize) + "\n";
     off = 0;
     for (auto* s : bss) {
+      if (opt.map) mapVars.push_back({s->name, ".bss +" + std::to_string(off), std::max<uint32_t>(1, s->type->size())});
       equText += s->label + " EQU ZZ_BSS+" + std::to_string(off) + "\n";
       off += std::max<uint32_t>(1, s->type->size());
     }
@@ -1783,7 +2546,17 @@ private:
   uint32_t bssSize = 0, dataSizeV = 0;
 
   void emitInitRoutine() {
-    out += ";;\n;; proc ZZ_INIT() -> void;\n;;   Zero the .bss, copy the initial values of the globals from ROM to RAM\n@ZZ_INIT:\n";
+    out += useHeap && needMem
+      ? ";;\n;; proc ZZ_INIT() -> void;\n;;   Allocate the memory of the globals (_MALLOC), zero the .bss, copy the initial values of the globals from ROM to RAM\n@ZZ_INIT:\n"
+      : ";;\n;; proc ZZ_INIT() -> void;\n;;   Zero the .bss, copy the initial values of the globals from ROM to RAM\n@ZZ_INIT:\n";
+    if (useHeap && needMem) {
+      out += "  LD HL, " + n16((int)(dataSizeV + bssSize)) + "          ; Bytes that the globals need\n"
+             "  CALL _MALLOC          ; Reserve them in the heap, nobody else gets this memory\n"
+             "  LD DE, ZZ_DATA        ; The address that the globals are assembled at\n"
+             "  OR A                  ; Clear the carry\n"
+             "  SBC HL, DE            ; _MALLOC must have returned exactly that address (HL = 0 then)\n"
+             "  JR NZ, @ZZ_INIT_fail-$; It did not: @MINIT was not called before SETUP, or the heap is too small\n";
+    }
     if (dataSizeV) {
       out += "  LD HL, ZZ_DATA_IMG\n  LD DE, ZZ_DATA\n  LD BC, " + n16((int)dataSizeV) + "\n  LDIR\n";
     }
@@ -1792,7 +2565,25 @@ private:
       if (bssSize == 1) out += "  LD (HL), A\n";
       else out += "  LD (HL), A\n  LD D, H\n  LD E, L\n  INC DE\n  LD BC, " + n16((int)bssSize - 1) + "\n  LDIR\n";
     }
-    out += "  RET\n\n";
+    // variables in registers (#pragma reg): the start value, 0 without an initializer
+    for (auto* s : sema.globals) {
+      if (s->reg.empty()) continue;
+      std::string val = "0";
+      if (s->var && s->var->init) {
+        std::vector<DItem> it;
+        initItems(s->type, s->var->init.get(), it);
+        val = it[0].text.empty() ? (s->reg == "IY" || (s->reg.size() == 3 && isShadow(s->reg)) ? n16(it[0].v) : n8(it[0].v)) : it[0].text;
+      }
+      if (isShadow(s->reg)) {
+        std::string real = s->reg.substr(0, s->reg.size() - 1);
+        out += "  EXX                   ; " + s->name + " lives in " + s->reg + "\n  LD " + real + ", " + val + "\n  EXX\n";
+      }
+      else if (s->reg == "IY") out += "  LD IY, " + val + "          ; " + s->name + " lives in IY\n";
+      else out += std::string("  DB 0xFD, ") + (s->reg == "IYH" ? "0x26" : "0x2E") + ", " + val + "      ; LD " + s->reg + ", " + val + "  (" + s->name + " lives in " + s->reg + ")\n";
+    }
+    out += "  RET\n";
+    if (useHeap && needMem) out += "\n@ZZ_INIT_fail:\n  HALT\n  JR @ZZ_INIT_fail-$\n";
+    out += "\n";
   }
 };
 
@@ -1804,9 +2595,12 @@ static inline std::string asmLine(const std::string& a) {
 inline std::string Codegen::generate(std::vector<stmt_t>& prog, const std::vector<std::string>& asmIncludes) {
   out.clear();
   needInit = false;
+  useHeap = opt.heap == 1 || (opt.heap == -1 && !opt.bare);
+  needMem = regIY = regShadow = false;
   for (auto* s : sema.globals) {
+    if (!s->reg.empty()) { if (isShadow(s->reg)) regShadow = true; else regIY = true; needInit = true; continue; }          // lives in a register, @ZZ_INIT loads its start value
     if (s->hasAddr || s->isExtern || s->isConst) continue;
-    needInit = true;
+    needInit = true; needMem = true;
   }
   for (auto& st : prog) {
     if (auto* f = as<Decl::Func>(st.get())) {
@@ -1838,21 +2632,118 @@ inline std::string Codegen::generate(std::vector<stmt_t>& prog, const std::vecto
   std::string saved;
   saved.swap(out);
 
+  // -O1 and up: a function is generated after the functions it calls, so that a call knows which registers the callee
+  // destroys (see callClobber). The text is put back in source order below. A call that closes a cycle assumes everything.
+  std::map<Decl::Func*, std::string> fnText;
+  std::map<Decl::Func*, std::pair<uint32_t, bool>> fnSize;
+  std::set<Decl::Func*> dropped;
+  std::vector<CloneOut> cloneOuts;
+  {
+    std::vector<Decl::Func*> order;
+    std::set<FuncInfo*> seen;
+    std::function<void(Decl::Func*)> visit = [&](Decl::Func* f) {
+      if (!seen.insert(f->info).second) return;
+      for (auto* g : f->info->callees)
+        if (g->defined && g->decl && g->decl->body && g->decl->info && live.count(g)) visit(g->decl);
+      order.push_back(f);
+    };
+    for (auto& st : prog)
+      if (auto* f = as<Decl::Func>(st.get())) if (f->body && f->info && live.count(f->info)) visit(f);
+    for (auto* f : order) {
+      out.clear();
+      emitFunc(f);
+      fnText[f] = out; fnSize[f] = {fnBytes, fnApprox};
+    }
+    out.clear();
+    // the copies for constant arguments: rendered once all the functions are known
+    for (auto* r : cloneOrder) {
+      CloneOut co;
+      cloneInfos.emplace_back();
+      FuncInfo* fi = &cloneInfos.back();
+      fi->name = r->label.substr(1); fi->label = r->label; fi->defined = true; fi->frame = actualFrame(r->code); fi->callees = r->fn->callees;
+      fi->clobber = r->clob; fi->clobKnown = true; fi->type = r->fn->type; fi->ret = r->fn->ret;
+      relax(r->code);
+      co.fi = fi; co.bytes = 0; co.approx = false;
+      co.text = ";;\n;; func " + r->name + ": a copy of it for constant arguments (" + r->label + ")\n";
+      for (auto& c : r->code) {
+        co.text += insText(c) + "\n";
+        if (c.kind == Ins::NORMAL) { int sz = InsUtil::size(c.op, c.a, c.b); if (sz < 0) co.approx = true; else co.bytes += sz; }
+        else if (c.kind == Ins::BRANCH) co.bytes += c.op == "DJNZ" ? (c.isLong ? 4 : 2) : (c.isLong ? 3 : 2);
+      }
+      co.text += "\n";
+      cloneOuts.push_back(co);
+    }
+    // -O3: a function whose every call went to a copy with constant arguments is not needed itself any more
+    for (auto* f : order) {
+      FuncInfo* F = f->info;
+      if (!cloneCount.count(F) || cloneCount[F] == 0 || F->rootRef || F->isUsedMark || F->name == "main" || F->name == "setup" || F->isInterrupt || F->isNaked) continue;
+      bool used = false;
+      for (auto* g : order) {
+        if (g == f) continue;
+        const std::string& t = fnText[g];
+        size_t p = 0;
+        while (!used && (p = t.find(F->label, p)) != std::string::npos) {
+          size_t e = p + F->label.size();
+          if (e >= t.size() || !(IsAlphaDigit(t[e]) || t[e] == '_')) used = true;
+          p = e;
+        }
+        if (used) break;
+      }
+      for (auto& co : cloneOuts) {
+        if (used) break;
+        size_t p = 0;
+        while (!used && (p = co.text.find(F->label, p)) != std::string::npos) {
+          size_t e = p + F->label.size();
+          if (e >= co.text.size() || !(IsAlphaDigit(co.text[e]) || co.text[e] == '_')) used = true;
+          p = e;
+        }
+      }
+      if (!used) dropped.insert(f);
+    }
+  }
+
   // functions and head asm in source order
   for (auto& st : prog) {
     if (auto* f = as<Decl::Func>(st.get())) {
       if (!f->body || !f->info) continue;
       if (!live.count(f->info)) continue;
-      emitFunc(f);
+      if (dropped.count(f)) continue;
+      out += fnText[f];
+      if (opt.map) { mapFns.push_back({f->info, mapOff, fnSize[f].first, fnSize[f].second}); mapOff += fnSize[f].first; }
     } else if (auto* a = as<Stmt::Asm>(st.get())) {
       code.clear();
       genAsm(a);
-      for (auto& c : code) out += c.op + "\n";
+      for (auto& c : code) {
+        out += c.op + "\n";
+        if (opt.map) { bool k = true; int n = InsUtil::estimate(c.op, k); mapHead += n; mapOff += n; if (!k) mapHeadApprox = true; }
+      }
       code.clear();
       out += "\n";
     }
   }
-  if (!hasSetup && !opt.bare) out += needInit ? "SETUP:\n  CALL @ZZ_INIT\n  RET\n\n" : "SETUP:\n  RET\n\n";   // INIT.z80 does CALL SETUP / queues MAIN
+  for (auto& co : cloneOuts) {
+    out += co.text;
+    if (opt.map) { mapFns.push_back({co.fi, mapOff, co.bytes, co.approx}); mapOff += co.bytes; }
+  }
+  if (regShadow) {                                   // an interrupt between the two EXX of an access would see the wrong bank
+    for (auto* f : sema.funcs) {
+      if (!f->isInterrupt || !f->defined || !live.count(f)) continue;
+      std::set<FuncInfo*> seen;
+      std::vector<FuncInfo*> work{f};
+      while (!work.empty()) {
+        FuncInfo* g = work.back(); work.pop_back();
+        if (!seen.insert(g).second) continue;
+        if (g->usesShadow) {
+          const std::string where = g->decl && g->decl->tok ? Diag::where(g->decl->tok->line, g->decl->tok->col) : f->name;
+          throw std::runtime_error(where + ": error: '" + g->name + "' uses a variable in a shadow register (#pragma reg BC' ...)" +
+                                   (g == f ? ", and it is an interrupt handler" : " and is called from the interrupt handler '" + f->name + "'") +
+                                   ": an interrupt that arrives between the two EXX of an access would work on the wrong register bank");
+        }
+        for (auto* h : g->callees) if (h->defined) work.push_back(h);
+      }
+    }
+  }
+  if (!hasSetup && !opt.bare) out += needInit ? (opt.optLevel >= 3 ? "SETUP:\n  JP @ZZ_INIT\n\n" : "SETUP:\n  CALL @ZZ_INIT\n  RET\n\n") : "SETUP:\n  RET\n\n";   // INIT.z80 does CALL SETUP / queues MAIN
   if (!hasMain && !opt.bare) out += "MAIN:\n  RET\n\n";
 
   // runtime routines (with their dependencies). A function at the small level calls the compact routine, but when the
@@ -1905,24 +2796,32 @@ inline std::string Codegen::generate(std::vector<stmt_t>& prog, const std::vecto
   if (!opt.source.empty()) out += " from " + opt.source;
   out += "\n;; Do not edit, change the C source instead\n\n";
 
+  // `#pragma define NAME` lines (`DEFINE NAME`) go on top, in source order, before any INCLUDE; the INCLUDEs follow
+  // (`#pragma asm` lines such as `NAME EQU ...` stay where they are: they use constants of the files above them)
+  auto isDefine = [](const std::string& a) { return a.compare(0, 8, "\x01" "DEFINE ") == 0; };
+  auto putIncludes = [&]() { for (auto& a : asmIncludes) if (!isDefine(a)) out += asmLine(a); };
+  { bool any = false; for (auto& a : asmIncludes) if (isDefine(a)) { out += asmLine(a); any = true; } if (any) out += "\n"; }
+
   if (opt.bare) {
     out += ";; --bare: no Init.z80, a minimal reset code\nORG 0x0000\n  LD SP, 0x5FFF\n  JP @ZZ_START\n\n"
            "ORG 0x0010\nRST10:       ;; aka SHOW CHAR\n  OUT (0x00), A\n  RET\n\n"
            "ORG 0x0018\nRST18:       ;; aka SHOW STRING\n  LD A, (HL)\n  OR A\n  RET Z\n  OUT (0x00), A\n  INC HL\n  JR RST18-$\n\n"
            "ORG 0x0020\nRST20:       ;; aka LOAD WORD\n  LD A, (HL)\n  INC HL\n  LD H, (HL)\n  LD L, A\n  RET\n\n"
            "ORG 0x0100\n@ZZ_START:\n";
+    if (useHeap && needMem) out += "  CALL @MINIT\n";                                   // the heap has to exist before @ZZ_INIT asks it for the globals
     if (hasSetup) out += "  CALL SETUP\n"; else if (needInit) out += "  CALL @ZZ_INIT\n";
     if (hasMain) out += "  CALL MAIN\n";
     out += "  HALT\n\n";
   } else {
     out += "INCLUDE \"" + opt.initPath + "\"\n";
-    for (auto& a : asmIncludes) out += asmLine(a);
+    putIncludes();
     out += "\n";
   }
+  if (opt.bare && useHeap) putIncludes();          // the EQUs of the globals use MEMORY_SRAM_ADDR of the heap library: it must come first
   out += ";; Variables\n" + equText + "\n";
   auto baseName = [](const std::string& p) { size_t k = p.find_last_of("/\\"); return k == std::string::npos ? p : p.substr(k + 1); };
   out += codeText;
-  if (opt.bare) for (auto& a : asmIncludes) out += asmLine(a);
+  if (opt.bare && !useHeap) putIncludes();
   {
     bool usesMath = false;
     for (const char* r : {"CALL @MUL16x8", "CALL @DIV8", "CALL @DIV16x8"}) if (codeText.find(r) != std::string::npos) usesMath = true;
@@ -1946,6 +2845,7 @@ inline std::string Codegen::generate(std::vector<stmt_t>& prog, const std::vecto
   out += initText;
   out += dataText;
   out += "\n;; String literals\n" + strText;
+  if (opt.map) *opt.map = mapReport(live, done, asmIncludes);
   return out;
 }
 

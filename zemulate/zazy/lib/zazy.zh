@@ -30,6 +30,13 @@ extern void memcpy(uint8_t* dst, const uint8_t* src, uint16_t n)  asm("@MEMCPY",
 extern void memmove(uint8_t* dst, const uint8_t* src, uint16_t n) asm("@MEMMOVE", in(HL, DE, BC), clobber(AF, BC, DE, HL));   // overlap is fine
 extern void memset(uint8_t* dst, uint8_t value, uint16_t n)       asm("@MEMSET",   in(HL, E, BC), clobber(AF, BC, DE, HL));   // fill n bytes with value
 
+// ---- heap (MALLOC.z80: `#pragma define MALLOC` / `FREE` / `MINIT`, then `#include` it) ----
+// first fit heap with a free list. The globals of the program are allocated from it at start-up (see --heap), so @MINIT must have run
+// before SETUP (your INIT.z80 does that); minit() is only for a program that sets the heap up itself.
+extern void* malloc(uint16_t size) asm("_MALLOC", in(HL), out(HL));   // 0 = no free block that big (and for size 0); the memory is NOT cleared
+extern void  free(void* p)         asm("_FREE",   in(HL), clobber(HL)); // 0, a wrong pointer and a block that is free already are ignored; touching free blocks are joined
+extern void  minit()               asm("@MINIT");                       // one free block over the whole RAM: everything allocated before is gone
+
 // ---- LCD -----------------------------------------------------------------------------
 extern void lcd_init()                     asm("_LCD_INIT",  clobber(AF));
 extern void lcd_clear()                    asm("_LCD_CLEAR", clobber(AF));

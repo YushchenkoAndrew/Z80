@@ -112,6 +112,25 @@
           }
         },
         {
+          "comment": "#pragma used: the next function survives dead function removal",
+          "match": "^\\s*(#)\\s*(pragma)\\s+(used)\\b",
+          "captures": {
+            "1": { "name": "punctuation.definition.directive.zazy" },
+            "2": { "name": "keyword.control.directive.zazy" },
+            "3": { "name": "keyword.control.directive.optimize.zazy" }
+          }
+        },
+        {
+          "comment": "#pragma reg IY | IYL | IYH | BC' | B' ...: the register that holds the next global variable",
+          "match": "^\\s*(#)\\s*(pragma)\\s+(reg)\\b(?:\\s+([A-Za-z]\\w*'?))?",
+          "captures": {
+            "1": { "name": "punctuation.definition.directive.zazy" },
+            "2": { "name": "keyword.control.directive.zazy" },
+            "3": { "name": "keyword.control.directive.optimize.zazy" },
+            "4": { "name": "constant.language.register.zazy" }
+          }
+        },
+        {
           "comment": "#pragma optimize O2 | O2 on | O2 off (older: 2 | push 2 | pop): the word, the level and on / off each get their own colour",
           "match": "^\\s*(#)\\s*(pragma)\\s+(optimize)\\b(?:\\s+(push|pop)\\b)?(?:\\s+(O[0-3]|[0-3]|default)\\b)?(?:\\s+(on|off)\\b)?",
           "captures": {
@@ -332,11 +351,11 @@
           "name": "keyword.operator.sizeof.zazy"
         },
         {
-          "match": "\\b(static|extern|const|typedef|auto|naked|interrupt|used)\\b",
+          "match": "\\b(static|extern|const|volatile|inline|typedef|auto|naked|interrupt)\\b",
           "name": "storage.modifier.zazy"
         },
         {
-          "match": "\\b(struct|enum)\\b",
+          "match": "\\b(struct|union|enum)\\b",
           "name": "storage.type.zazy"
         },
         {

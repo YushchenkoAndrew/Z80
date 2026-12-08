@@ -4,7 +4,7 @@ Language support for **zazy**, the small C-like compiler for the Z80 computer (`
 
 ## Features
 
-- **Syntax highlighting**, including `asm { ... }` blocks (mnemonics, registers, conditions, labels, `{var}` placeholders), `asm("@LABEL", in(..), clobber(..))` bindings, `interrupt`, `used`, preprocessor lines.
+- **Syntax highlighting**, including `asm { ... }` blocks (mnemonics, registers, conditions, labels, `{var}` placeholders), `asm("@LABEL", in(..), clobber(..))` bindings, `interrupt`, `volatile`, `inline`, `union`, bit-fields, `#pragma used` / `reg` / `optimize`, preprocessor lines.
 - **Go to definition** (F12 / Ctrl+click) for functions, variables, locals, parameters, macros, structs and fields (also through `a.b[2]->c` chains and typedefs), `#include` files, goto labels, and **asm labels**: `@LCD_OUT` inside `asm {}` or in `asm("@LCD_OUT")` jumps to the `.z80` file that defines it. The other way round works too: in a `.z80` file `CALL @add`, `JP MAIN` or `_counter` jump to the C function / global. Peek with Alt+F12.
 - **Completion** for keywords, types, everything visible in scope (call snippets with parameter placeholders), struct members after `.` / `->`, mnemonics / registers / asm labels inside `asm {}`, C variables inside `{ }` placeholders, `#include` paths and directives.
 - **Hover** with the declaration, the doc comment above it, and for asm labels the `;;` doc block above the label in your `.z80`.

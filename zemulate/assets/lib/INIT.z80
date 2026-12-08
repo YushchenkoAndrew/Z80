@@ -182,6 +182,7 @@ RST_INIT:
   LD HL, MAIN; Load task to be an entrance point to the program
   CALL _EVENT_PUSH; Add buffer updates to task queue
 
+  CALL @MINIT; Init first block for malloc
   CALL _INTR_UNLOCK; Allow interrupt to happen
 
   CALL SETUP  ; Jump to program setup
@@ -268,6 +269,7 @@ INCLUDE "HEX.z80"
 INCLUDE "LCD.z80"
 INCLUDE "RTC.z80"
 INCLUDE "TIMER.z80"
+INCLUDE "MEMORY.z80"
 INCLUDE "KEYBOARD.z80"
 INCLUDE "EVENT_LOOP.z80"
 

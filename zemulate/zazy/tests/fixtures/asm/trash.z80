@@ -1,0 +1,11 @@
+;; test helper: clobbers every register and counts its calls in the zazy global `calls`
+;; func TRASH() -> void;
+@TRASH:
+  LD HL, (_calls)  ; count the call
+  INC HL
+  LD (_calls), HL
+  LD BC, 0xBEEF    ; trash the other registers
+  LD DE, 0xCAFE
+  LD A, 0x55
+  OR A
+  RET

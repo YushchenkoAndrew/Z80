@@ -1,3 +1,21 @@
+# 0.3.27
+* New language features follow the compiler: `volatile`, `inline` (and `static inline`), `union` (also an unnamed `union { }` inside a struct: its members are completed on the struct), bit-fields (`uint8_t a : 3;`) and designated initializers are highlighted, indexed and have hover texts and snippets (`union`, `bitfields`, `desig`, `sinline`, `vport`).
+* `used` is a pragma now: `#pragma used` in front of the function (completion, hover, highlighting, `pused` snippet). The old `used` keyword is gone from the grammar.
+* `#pragma reg` accepts the shadow bank: `BC'` `DE'` `HL'` (16 bit) and `B'` `C'` `D'` `E'` `H'` `L'` (8 bit); completion, snippet and hover say that an interrupt handler must not use such a variable.
+* Setting up `--map` is a compiler option (`zazy.extraArgs`: `["--map", "out.map"]`).
+
+# 0.3.26
+* The bundled `zazy.zh` has `malloc(size)`, `free(ptr)` and `minit()` (bindings to `_MALLOC`, `_FREE`, `@MINIT` of MALLOC.z80): completion, hover and go to definition work for them.
+
+# 0.3.25
+* `{expression}` in `asm { }`: a `#define` name inside the braces (`LD ({MEMORY_SRAM}), HL`, `LD HL, {MEMORY_SIZE - sizeof(uint16_t)}`) is highlighted like every other use of the macro; the compiler turns the braces into a number.
+
+# 0.3.24
+* `#pragma reg IY` / `IYL` / `IYH` (the next global variable lives in that register): highlighted, completed (`preg` snippet too), hover on the pragma says what it does and which variable it applies to, hover on the variable says it lives in a register.
+
+# 0.3.23
+* Setting `zazy.dataBase` is empty by default now: the compiler allocates the globals with `_MALLOC` at start-up (`--heap`) instead of writing to a fixed 0x8000. Set it only to get the old fixed address.
+
 # 0.3.22
 * Syntax highlighting for `#pragma optimize`: the word `optimize`, the level (`O0`..`O3`, `default`) and `on` / `off` (also the older `push` / `pop` / bare digit) are coloured separately.
 

@@ -1,0 +1,19 @@
+#include "inc/print.zh"
+#include "inc/sa.zz"
+#include "inc/sb.zz"
+//> 13
+//> 27
+//> 24
+//> 30
+//> 108
+//> 6
+// `static` at file scope is private to the file: both files have their own `counter`, `helper`, `tick`, a static local `n`, and file B's static `shared`
+// is not the program wide `shared` of file A (called from here).
+void main() {
+  pu(pubA(1));                // helper 2 + counter 1 + tick 1 * 10 = 13
+  pu(pubB(1));                // helper 11 + counter 2 + tick 6 + its own shared 8 = 27 (the static local n starts at 5 here, at 0 in file A)
+  pu(pubA(1));                // 2 + 2 + 20 = 24
+  pu(pubB(1));                // 11 + 4 + 7 + 8 = 30
+  pu(shared(8));              // the one of file A: 108
+  pu(viaInline(3));           // an inline body of file A (it names a static of A): 6
+}

@@ -22,7 +22,7 @@ class Parser {
 
   struct Spec {
     Type* type = nullptr;
-    bool isStatic = false, isExtern = false, isTypedef = false, isNaked = false, isInterrupt = false, isUsedMark = false, isConst = false;
+    bool isStatic = false, isExtern = false, isTypedef = false, isNaked = false, isInterrupt = false, isUsedMark = false, isConst = false, isVolatile = false, isInline = false;
     bool defined = false;           // a struct / enum body was parsed as part of the spec
     stmt_t node;                    // Decl::Struct / Decl::Enum for the printer
   };
@@ -52,6 +52,7 @@ public:
       try { top(out); }
       catch (ParseError&) { sync(); }
     }
+    if (pendingUsed) Diag::error(pendingUsedTok->line, pendingUsedTok->col, "#pragma used must be followed by a function");
     return out;
   }
 
@@ -101,7 +102,7 @@ private:
   bool isTypeKeyword(TokenT t) const {
     switch (t) {
       case W_VOID: case W_UINT8: case W_INT8: case W_UINT16: case W_INT16: case W_FLOAT16: case W_FLOAT24:
-      case W_CHAR: case W_SHORT: case W_INT: case W_STRUCT: case W_ENUM: case W_CONST:
+      case W_CHAR: case W_SHORT: case W_INT: case W_STRUCT: case W_ENUM: case W_CONST: case W_VOLATILE: case W_UNION:
         return true;
       default: return false;
     }
@@ -113,7 +114,7 @@ private:
   }
   bool isDeclStart() const {
     TokenT t = cur()->token;
-    return isTypeStart() || t == W_STATIC || t == W_EXTERN || t == W_TYPEDEF || t == W_NAKED || t == W_INTERRUPT || t == W_USED || t == W_AUTO;
+    return isTypeStart() || t == W_STATIC || t == W_EXTERN || t == W_TYPEDEF || t == W_NAKED || t == W_INTERRUPT || t == W_INLINE || t == W_VOLATILE || t == W_AUTO;
   }
 
   // storage class + qualifiers + base type
@@ -127,7 +128,8 @@ private:
       else if (t == W_TYPEDEF) { s.isTypedef = true; advance(); }
       else if (t == W_NAKED) { s.isNaked = true; advance(); }
       else if (t == W_INTERRUPT) { s.isInterrupt = true; advance(); }
-      else if (t == W_USED) { s.isUsedMark = true; advance(); }
+      else if (t == W_INLINE) { s.isInline = true; advance(); }
+      else if (t == W_VOLATILE) { s.isVolatile = true; advance(); }
       else if (t == W_AUTO) { advance(); }
       else if (t == W_CONST) { s.isConst = true; advance(); }
       else break;
@@ -146,7 +148,8 @@ private:
       case W_INT16:
       case W_INT:    advance(); s.type = Types::I16(); break;
       case W_SHORT:  advance(); match(W_INT); s.type = Types::I16(); break;
-      case W_STRUCT: s.type = structSpec(s); break;
+      case W_STRUCT:
+      case W_UNION:  s.type = structSpec(s); break;
       case W_ENUM:   s.type = enumSpec(s); break;
       case IDENTIFIER: {
         auto it = typedefs.find(cur()->lexeme);
@@ -158,14 +161,17 @@ private:
       default: fail(cur(), "expected a type, found '" + cur()->lexeme + "'");
     }
     // `uint8_t const x`
-    while (check(W_CONST)) { s.isConst = true; advance(); }
+    while (check(W_CONST) || check(W_VOLATILE)) { if (check(W_CONST)) s.isConst = true; else s.isVolatile = true; advance(); }
     if (s.isConst) s.type = Types::constOf(s.type);
+    if (s.isVolatile) s.type = Types::volatileOf(s.type);
     (void)first;
     return s;
   }
 
   Type* structSpec(Spec& s) {
     token_t kw = advance();
+    const bool isUnion = kw->token == W_UNION;
+    const std::string what = isUnion ? "union" : "struct";
     std::string tag;
     token_t tagTok = cur();
     if (check(IDENTIFIER)) tag = advance()->lexeme;
@@ -176,37 +182,72 @@ private:
       if (it != structTags.end()) d = it->second;
     }
     bool body = check(LEFT_CURLY_BRACE);
+    if (d && d->isUnion != isUnion) fail(tagTok, "'" + tag + "' is a " + (d->isUnion ? "union" : "struct") + ", not a " + what);
     if (!d) {
-      if (tag.empty() && !body) fail(kw, "struct needs a tag or a body");
+      if (tag.empty() && !body) fail(kw, what + " needs a tag or a body");
       d = Types::newStruct(tag.empty() ? "<anon" + std::to_string(anon++) + ">" : tag);
+      d->isUnion = isUnion;
       if (!tag.empty()) structTags[tag] = d;
     }
     Type* ty = Types::structType(d);
 
     if (!body) return ty;
     advance();
-    if (d->complete) fail(tagTok, "redefinition of struct " + d->tag);
+    if (d->complete) fail(tagTok, "redefinition of " + what + " " + d->tag);
 
-    uint32_t offset = 0;
+    uint32_t offset = 0, size = 0;
+    uint32_t unitOff = 0, unitBytes = 0, unitUsed = 0;         // the storage unit bit-fields are being packed into
     while (!check(RIGHT_CURLY_BRACE) && !check(T_EOF)) {
       Spec ms = spec();
-      if (ms.isStatic || ms.isExtern || ms.isTypedef) fail(cur(), "storage class not allowed in a struct member");
+      if (ms.isStatic || ms.isExtern || ms.isTypedef) fail(cur(), "storage class not allowed in a " + what + " member");
+      // `union { uint8_t a; uint16_t b; };` inside a struct: an unnamed member, its fields are used as if they were the parent's
+      if (check(SEMICOLON) && ms.type->isStruct() && ms.type->sdef->tag[0] == '<') {
+        Member am{"<anon-member" + std::to_string(anon++) + ">", ms.type, isUnion ? 0 : offset};
+        am.anon = true;
+        for (auto& pm : d->members) if (!pm.anon) for (auto& im : ms.type->sdef->members) if (!im.anon && pm.name == im.name) fail(cur(), "duplicate member '" + im.name + "'");
+        d->members.push_back(am);
+        unitBytes = 0;
+        advance();
+        if (isUnion) size = std::max(size, ms.type->size()); else offset += ms.type->size();
+        continue;
+      }
       do {
         std::string name; token_t nameTok = cur();
-        Type* mt = declarator(ms.type, name, nameTok, nullptr, false);
+        Type* mt = check(COLON) ? ms.type : declarator(ms.type, name, nameTok, nullptr, false);      // `uint8_t : 3;` is padding
+        if (match(COLON)) {                                                                        // bit-field: `uint8_t flag : 3;`
+          if (!mt->isInt()) fail(nameTok, "bit-field '" + name + "' needs an integer type, not " + Types::str(mt));
+          const int bits = (int)mt->size() * 8;
+          int32_t w = constExpr();
+          if (w < 0 || w > bits) fail(nameTok, "width " + std::to_string(w) + " of bit-field '" + name + "' does not fit " + Types::str(mt));
+          if (w == 0) { if (!name.empty()) fail(nameTok, "bit-field '" + name + "' has zero width"); unitBytes = 0; continue; }
+          uint32_t S = mt->size(), off, bo;
+          if (isUnion) { off = 0; bo = 0; size = std::max(size, S); }
+          else if (unitBytes == S && unitUsed + (uint32_t)w <= (uint32_t)bits) { off = unitOff; bo = unitUsed; unitUsed += (uint32_t)w; }
+          else { unitOff = offset; unitBytes = S; unitUsed = (uint32_t)w; off = offset; bo = 0; offset += S; }
+          if (!name.empty()) {
+            if (d->find(name)) fail(nameTok, "duplicate member '" + name + "'");
+            Member bm{name, mt, off};
+            bm.bitWidth = (uint8_t)w; bm.bitOff = (uint8_t)bo;
+            d->members.push_back(bm);
+            d->hasBits = true;
+          }
+          continue;
+        }
+        unitBytes = 0;
         if (mt->isVoid()) fail(nameTok, "member '" + name + "' declared void");
         if (mt->isFunc()) fail(nameTok, "function members are not supported");
         if (mt->isStruct() && !mt->sdef->complete) fail(nameTok, "member '" + name + "' has incomplete type " + Types::str(mt));
         if (mt->isArray() && mt->count == 0) fail(nameTok, "member '" + name + "' needs an array size");
         if (d->find(name)) fail(nameTok, "duplicate member '" + name + "'");
-        d->members.push_back({name, mt, offset});
-        offset += mt->size();
+        for (auto& pm : d->members) if (pm.anon && Types::hasMember(pm.type->sdef, name)) fail(nameTok, "duplicate member '" + name + "'");
+        d->members.push_back({name, mt, isUnion ? 0 : offset});
+        if (isUnion) size = std::max(size, mt->size()); else offset += mt->size();
       } while (match(COMMA));
-      expect(SEMICOLON, "';' after struct member");
+      expect(SEMICOLON, "';' after " + what + " member");
     }
     expect(RIGHT_CURLY_BRACE, "'}'");
-    if (d->members.empty()) fail(kw, "empty struct");
-    d->size = offset;
+    if (d->members.empty()) fail(kw, "empty " + what);
+    d->size = isUnion ? size : offset;
     d->complete = true;
 
     s.defined = true;
@@ -249,8 +290,8 @@ private:
   Type* declarator(Type* base, std::string& name, token_t& nameTok, std::vector<Decl::Param>* params, bool abstractOk) {
     while (check(STAR)) {
       advance();
-      base = Types::ptr(base, base->kind != Type::PTR && base->isConst);
-      while (check(W_CONST)) advance();          // `* const` : the pointer itself is const, ignored
+      base = Types::ptr(base, base->kind != Type::PTR && base->isConst, base->kind != Type::PTR && base->isVolatile);
+      while (check(W_CONST) || check(W_VOLATILE)) advance();          // `* const` / `* volatile` : the pointer itself, ignored
     }
     // nested declarator: `void (*handler)(uint8_t)`, `uint8_t (*table[4])(void)`
     if (check(LEFT_BRACE) && checkAt(1, STAR)) {
@@ -323,7 +364,7 @@ private:
       Type* t = declarator(s.type, p.name, p.tok, nullptr, true);
       if (t->isVoid()) fail(p.tok, "parameter declared void");
       if (t->isStruct()) fail(p.tok, "structs cannot be passed by value, pass a pointer");
-      if (t->isArray()) t = Types::ptr(t->base, t->base->isConst);       // decays
+      if (t->isArray()) t = Types::ptr(t->base, t->base->isConst, t->base->isVolatile);       // decays
       p.type = t;
       out.push_back(p);
       types.push_back(t);
@@ -337,6 +378,23 @@ private:
   void top(std::vector<stmt_t>& out) {
     if (match(SEMICOLON)) return;
     if (check(IDENTIFIER) && cur()->lexeme.compare(0, 9, "__zz_opt_") == 0) { optPragma(); return; }
+    if (check(IDENTIFIER) && cur()->lexeme.compare(0, 9, "__zz_reg_") == 0) {      // `#pragma reg IY`: for the next global variable
+      if (!pendingReg.empty()) fail(cur(), "#pragma reg " + pendingReg + " is followed by another #pragma reg, it belongs in front of a variable");
+      pendingRegTok = cur(); pendingReg = cur()->lexeme.substr(9);
+      if (pendingReg.size() > 2 && pendingReg.compare(pendingReg.size() - 2, 2, "_S") == 0) pendingReg.replace(pendingReg.size() - 2, 2, "'");     // BC_S -> BC'
+      advance(); match(SEMICOLON);
+      return;
+    }
+    if (check(IDENTIFIER) && cur()->lexeme == "__zz_used") {                              // `#pragma used`: for the next function
+      if (pendingUsed) fail(cur(), "#pragma used is followed by another #pragma used, it belongs in front of a function");
+      pendingUsed = true; pendingUsedTok = cur();
+      advance(); match(SEMICOLON);
+      return;
+    }
+    if (check(IDENTIFIER) && cur()->lexeme == "used" && (isTypeStart(1) || checkAt(1, W_STATIC) || checkAt(1, W_INTERRUPT) || checkAt(1, W_NAKED)))
+      fail(cur(), "the `used` keyword is now a pragma: write `#pragma used` on the line before the function");
+    if (pendingUsed && (check(ASM_BLOCK) || check(W_ASM))) fail(pendingUsedTok, "#pragma used must be followed by a function");
+    if (!pendingReg.empty() && (check(ASM_BLOCK) || check(W_ASM))) fail(pendingRegTok, "#pragma reg " + pendingReg + " must be followed by a global variable");
     if (check(ASM_BLOCK)) { out.push_back(asmBlock()); return; }
     if (check(W_ASM)) { out.push_back(asmString()); return; }
     declaration(out, true);
@@ -348,7 +406,14 @@ private:
   int curOpt = -1, pendingOpt = -1, bodyBase = -1;
   std::vector<int> optStack;
   // the markers in front of a statement; returns the level that statement is compiled at (-1 = the one of the function)
-  void stmtPragmas() { while (check(IDENTIFIER) && cur()->lexeme.compare(0, 9, "__zz_opt_") == 0) optPragma(); }
+  void stmtPragmas() {
+    while (check(IDENTIFIER) && cur()->lexeme.compare(0, 9, "__zz_opt_") == 0) optPragma();
+    if (check(IDENTIFIER) && cur()->lexeme.compare(0, 9, "__zz_reg_") == 0) fail(cur(), "#pragma reg is only allowed in front of a global variable, not inside a function");
+    if (check(IDENTIFIER) && cur()->lexeme == "__zz_used") fail(cur(), "#pragma used is only allowed in front of a function, not inside one");
+  }
+  std::string pendingReg; token_t pendingRegTok;        // `#pragma reg X` waiting for its variable
+  bool pendingUsed = false; token_t pendingUsedTok;     // `#pragma used` waiting for its function
+  int regTaken = 0;
   int takeStmtOpt() {
     int l = pendingOpt >= 0 ? pendingOpt : (curOpt != bodyBase ? curOpt : -1);
     pendingOpt = -1;
@@ -371,6 +436,7 @@ private:
 
   void declaration(std::vector<stmt_t>& out, bool global) {
     token_t start = cur();
+    regTaken = 0;
     Spec s = spec();
 
     if (check(SEMICOLON)) {                 // `struct foo { ... };`  `enum { A, B };`
@@ -394,7 +460,10 @@ private:
         auto n = std::make_shared<Decl::Typedef>();
         n->tok = nameTok; n->name = name; n->type = t;
         out.push_back(n);
+        if (!pendingReg.empty()) fail(pendingRegTok, "#pragma reg " + pendingReg + " is for a variable, not for a typedef");
+        if (pendingUsed) fail(pendingUsedTok, "#pragma used is for a function, not for a typedef");
       } else if (t->isFunc()) {
+        if (!pendingReg.empty()) fail(pendingRegTok, "#pragma reg " + pendingReg + " is for a variable, '" + name + "' is a function");
         function(out, s, name, nameTok, t, params);
         return;                              // a function ends the declaration
       } else {
@@ -404,10 +473,12 @@ private:
       break;
     }
     expect(SEMICOLON, "';' after declaration");
+    if (!pendingReg.empty()) fail(pendingRegTok, "#pragma reg " + pendingReg + " must be followed by a global variable");
     (void)start;
   }
 
   void variable(std::vector<stmt_t>& out, Spec& s, const std::string& name, const token_t& nameTok, Type* t, bool global) {
+    if (pendingUsed) fail(pendingUsedTok, "#pragma used is for a function, '" + name + "' is a variable");
     if (t->isVoid()) fail(nameTok, "variable '" + name + "' declared void");
     if (enumConsts.count(name)) fail(nameTok, "'" + name + "' is an enumerator");
     if (typedefs.count(name)) fail(nameTok, "'" + name + "' is a type name");
@@ -419,7 +490,12 @@ private:
     v->isStatic = s.isStatic;
     v->isExtern = s.isExtern;
     if (s.isExtern && !global) fail(nameTok, "local extern declarations are not supported");
-
+    if (!pendingReg.empty()) {
+      if (!global) fail(pendingRegTok, "#pragma reg is only allowed in front of a global variable");
+      v->reg = pendingReg; pendingReg.clear(); regTaken = 1;
+      if (s.isExtern) fail(nameTok, "a variable in a register cannot be extern");
+      if (t->isArray() || t->isStruct()) fail(nameTok, "'" + name + "' is " + std::string(t->isArray() ? "an array" : "a struct") + ", it does not fit into register " + v->reg);
+    } else if (regTaken) fail(nameTok, "#pragma reg is for one variable, give '" + name + "' its own pragma");
     if (isIdent("__at")) {
       advance();
       expect(LEFT_BRACE, "'('");
@@ -437,7 +513,18 @@ private:
       // `uint8_t a[] = {1,2,3}`  /  `char s[] = "text"`
       if (t->isArray() && t->count == 0) {
         uint32_t n = 0;
-        if (auto* arr = dynamic_cast<Expr::Array*>(v->init.get())) n = (uint32_t)arr->elems.size();
+        if (auto* arr = dynamic_cast<Expr::Array*>(v->init.get())) {
+          n = (uint32_t)arr->elems.size();
+          if (!arr->desig.empty()) {                            // `[7] = x` makes the array at least 8 long
+            int64_t cur = 0, hi = 0;
+            for (auto& ch : arr->desig) {
+              if (!ch.empty()) { if (ch[0].field) fail(ch[0].tok, "'.member' designator in an array initializer"); cur = ch[0].index; }
+              if (cur < 0) fail(nameTok, "negative array index in initializer");
+              hi = std::max(hi, ++cur);
+            }
+            n = (uint32_t)hi;
+          }
+        }
         else if (auto* lit = dynamic_cast<Expr::Literal*>(v->init.get())) {
           if (lit->kind == Expr::Literal::STR) n = (uint32_t)lit->bytes.size() + 1;
         }
@@ -457,18 +544,36 @@ private:
     if (!check(LEFT_CURLY_BRACE)) return assignment();
     token_t open = advance();
     std::vector<expr_t> elems;
+    std::vector<std::vector<Expr::Array::Desig>> desig;
+    bool any = false;
     while (!check(RIGHT_CURLY_BRACE) && !check(T_EOF)) {
+      // `.member = v`, `[index] = v`, `.a.b = v`, `[1].x = v`
+      std::vector<Expr::Array::Desig> chain;
+      while (check(OP_DOT) || check(LEFT_SQUARE_BRACE)) {
+        Expr::Array::Desig dz;
+        dz.tok = cur();
+        if (match(OP_DOT)) { dz.field = true; dz.name = expect(IDENTIFIER, "member name after '.'")->lexeme; }
+        else {
+          advance();
+          dz.index = constExpr();
+          expect(RIGHT_SQUARE_BRACE, "']'");
+        }
+        chain.push_back(dz);
+      }
+      if (!chain.empty()) { expect(ASSIGN, "'=' after the designator"); any = true; }
       elems.push_back(initializer());
+      desig.push_back(std::move(chain));
       if (!match(COMMA)) break;
     }
     expect(RIGHT_CURLY_BRACE, "'}'");
     auto a = std::make_shared<Expr::Array>(std::move(elems));
+    if (any) a->desig = std::move(desig);
     a->tok = open;
     return a;
   }
 
   static bool isReg(const std::string& r) {
-    static const char* regs[] = {"A", "B", "C", "D", "E", "H", "L", "AF", "BC", "DE", "HL", "IX", "F"};
+    static const char* regs[] = {"A", "B", "C", "D", "E", "H", "L", "AF", "BC", "DE", "HL", "IX", "IY", "F"};
     for (auto x : regs) if (r == x) return true;
     return false;
   }
@@ -522,7 +627,9 @@ private:
     f->isExtern = s.isExtern;
     f->isNaked = s.isNaked;
     f->isInterrupt = s.isInterrupt;
-    f->isUsedMark = s.isUsedMark;
+    f->isUsedMark = s.isUsedMark || pendingUsed;
+    f->isInline = s.isInline;
+    pendingUsed = false;
 
     if (check(W_ASM)) {
       bindingClause(f.get());
@@ -572,9 +679,67 @@ private:
     }
   }
 
+  // `{...}` inside asm: a constant expression (numbers, #define values, enumerators, sizeof, ( ) casts and the C operators) becomes its
+  // value right here, so `LD ({MEMORY_SRAM}), HL` and `LD HL, {MEMORY_SIZE - sizeof(uint16_t)}` need no assembler macros.
+  // A lone name is left alone: it is a variable, local or function that Semantic resolves.
+  static std::string asmNumber(int32_t v) {
+    char b[24];
+    if (v < 0) snprintf(b, sizeof b, "-%lld", -(long long)v);
+    else if (v < 10) snprintf(b, sizeof b, "%d", v);
+    else if (v <= 0xFF) snprintf(b, sizeof b, "0x%02X", v);
+    else if (v <= 0xFFFF) snprintf(b, sizeof b, "0x%04X", v);
+    else snprintf(b, sizeof b, "0x%X", v);
+    return b;
+  }
+
+  int32_t asmEval(const std::string& inner, const token_t& at, int lineOff) {
+    Lexer lx(inner);
+    std::vector<token_t> sub;
+    for (;;) {
+      token_t t = lx.next();
+      sub.push_back(std::make_shared<Token>(Token(t->token, t->lexeme, t->literal, at->col, at->line + lineOff)));   // errors point at the asm block
+      if (t->token == T_EOF) break;
+    }
+    if (!lx.errors.empty()) fail(at, "cannot read {" + inner + "} in asm");
+    std::vector<token_t> saved; saved.swap(toks);
+    size_t savedPos = pos;
+    toks = sub; pos = 0;
+    int32_t v = 0;
+    try {
+      token_t first = cur();
+      expr_t e = ternary();
+      if (!check(T_EOF)) fail(cur(), "unexpected '" + cur()->lexeme + "' in {" + inner + "}");
+      if (!fold(e, v)) fail(first, "{" + inner + "} is not a constant: inside braces only numbers, #define values, enumerators, sizeof(type) and operators can be calculated (a lone variable, local or function name is fine)");
+    } catch (...) { toks.swap(saved); pos = savedPos; throw; }
+    toks.swap(saved); pos = savedPos;
+    return v;
+  }
+
+  std::string asmValues(const std::string& text, const token_t& at) {
+    std::string out;
+    int line = 0;
+    for (size_t i = 0; i < text.size();) {
+      char c = text[i];
+      if (size_t j = Utils::AsmSkip(text, i); j > i) { out += text.substr(i, j - i); i = j; continue; }   // comment, string, 'c'
+      if (c == '\n') line++;
+      if (c != '{') { out += c; i++; continue; }
+      int depth = 1; size_t e = i + 1;
+      while (e < text.size() && depth > 0) { if (text[e] == '{') depth++; else if (text[e] == '}') depth--; e++; }
+      if (depth) fail(at, "unterminated { in asm");
+      std::string inner = Trim(text.substr(i + 1, e - i - 2));
+      if (inner.empty()) fail(at, "empty {} in asm");
+      bool name = isalpha((unsigned char)inner[0]) || inner[0] == '_';
+      for (char ch : inner) if (!isalnum((unsigned char)ch) && ch != '_') name = false;
+      if (name && !enumConsts.count(inner)) out += text.substr(i, e - i);                            // {variable}
+      else out += asmNumber(asmEval(inner, at, line));
+      i = e;
+    }
+    return out;
+  }
+
   stmt_t asmBlock() {
     token_t t = advance();
-    auto a = std::make_shared<Stmt::Asm>(t->literal);
+    auto a = std::make_shared<Stmt::Asm>(asmValues(t->literal, t));
     a->tok = t;
     return a;
   }
@@ -588,7 +753,7 @@ private:
     while (check(STRING)) text += advance()->literal;
     expect(RIGHT_BRACE, "')'");
     expect(SEMICOLON, "';'");
-    auto a = std::make_shared<Stmt::Asm>(text);
+    auto a = std::make_shared<Stmt::Asm>(asmValues(text, t));
     a->tok = t;
     return a;
   }
@@ -612,8 +777,17 @@ private:
     return s;
   }
 
+  // nesting limit: a source like 100000 times `(` must be an error, not a stack overflow of the compiler
+  int nest[2] = {0, 0};                                              // statements nest much cheaper than expressions: a long `else if` ladder is fine
+  struct NestGuard {
+    Parser& p; int k;
+    NestGuard(Parser& q, const token_t& t, int kind, int lim) : p(q), k(kind) { if (++p.nest[k] > lim) { p.nest[k]--; p.fail(t, "nested too deeply (more than " + std::to_string(lim) + " levels)"); } }
+    ~NestGuard() { p.nest[k]--; }
+  };
+
   stmt_t singleStmt() {
     token_t t = cur();
+    NestGuard guard(*this, t, 0, 2000);
     switch (t->token) {
       case SEMICOLON: { advance(); auto b = std::make_shared<Stmt::Block>(); b->tok = t; return b; }
       case LEFT_CURLY_BRACE: return block();
@@ -822,6 +996,7 @@ private:
 
   expr_t unary() {
     token_t t = cur();
+    NestGuard guard(*this, t, 1, 500);
     switch (t->token) {
       case OP_MINUS: case OP_PLUS: case OP_NOT: case BIT_NOT: case STAR: case AMPERSAND: case OP_INC: case OP_DEC: {
         advance();
@@ -984,11 +1159,12 @@ private:
       int32_t x, y;
       if (!fold(b->l, x) || !fold(b->r, y)) return false;
       switch (b->op) {
-        case OP_PLUS: v = x + y; return true;
-        case OP_MINUS: v = x - y; return true;
-        case STAR: v = x * y; return true;
+        case OP_PLUS: v = (int32_t)((uint32_t)x + (uint32_t)y); return true;                      // wraps like the target, never overflows in C++
+        case OP_MINUS: v = (int32_t)((uint32_t)x - (uint32_t)y); return true;
+        case STAR: v = (int32_t)((uint32_t)x * (uint32_t)y); return true;
         case OP_DIV: case OP_MOD:
           if (y == 0) { Diag::error(b->tok->line, b->tok->col, "division by zero in constant expression"); throw ParseError(); }
+          if (y == -1) { v = b->op == OP_DIV ? (int32_t)(0u - (uint32_t)x) : 0; return true; }       // INT_MIN / -1 traps in C++
           v = b->op == OP_DIV ? x / y : x % y; return true;
         case BIT_LEFT_SHIFT: v = (y < 0 || y > 31) ? 0 : (int32_t)((uint32_t)x << y); return true;
         case BIT_RIGHT_SHIFT: v = (y < 0 || y > 31) ? 0 : x >> y; return true;

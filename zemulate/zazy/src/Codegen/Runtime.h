@@ -638,6 +638,13 @@ struct Runtime {
 @ZZ_ICALL:
   JP (IY)
 )", {} } },
+      { "@ZZ_ICALLX", { R"(;;
+;; proc ZZ_ICALLX() -> void;
+;;   reg IX -- address of the function to call (call through a function pointer while a variable lives in IY)
+;;   the other registers carry the arguments, as for a normal call
+@ZZ_ICALLX:
+  JP (IX)
+)", {} } },
       { "@ZZ_MEMSET", { R"(;;
 ;; proc ZZ_MEMSET(...regs) -> void;
 ;;   reg A  -- value to fill with

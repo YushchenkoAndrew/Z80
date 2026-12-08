@@ -10,7 +10,9 @@ static void usage() {
     "  -o FILE            write the asm to FILE (default: input with .z80, '-' for stdout)\n"
     "  --bare             no INIT.z80: minimal reset code (RST 10h prints to port 0x00), for tests\n"
     "  --init PATH        INCLUDE path of your INIT.z80 (default \"lib/INIT.z80\")\n"
-    "  --data-base ADDR   RAM address of the global variables (default 0x8000)\n"
+    "  --data-base ADDR   RAM address of the global variables, no heap: the default (not --bare) is to allocate them\n"
+    "                     with _MALLOC when the program starts (@ZZ_INIT), your INIT.z80 must have called @MINIT before SETUP\n"
+    "  --heap             allocate the globals with _MALLOC (also with --bare, which then calls @MINIT itself)\n"
     "  --no-comments      do not annotate the asm\n"
     "  -O0 | -O1 | -O2 | -O3  optimisation level (default -O0: code exactly as written)\n"
     "                       -O1  drops functions nothing can reach (mark one `used` to retain it), liveness based clean-up of\n"
@@ -22,6 +24,8 @@ static void usage() {
     "  --math PATH        INCLUDE path of Math.z80 (default src/lib/Math.z80)\n"
     "  --float-lib PATH   INCLUDE path of MATH.z80 (float_16t / float_24t and integer routines; default lib/MATH.z80)\n"
     "  --hand-math        call @MUL16x8 / @DIV8 / @DIV16x8 of Math.z80 where they are exact (the built in routines are faster)\n"
+    "  --map FILE         write a memory report: size of every function (code, frame, stack), the linked runtime routines,\n"
+    "                     the address / size of every global, strings, totals ('-' prints it)\n"
     "  --no-stdlib        do not read zazy.zh (bindings of the hand written routines)\n"
     "  --lib DIR          folder of zazy.zh (default: $ZAZY_LIB, <exe>/lib, <exe>/../lib, ./lib). When given, the INCLUDEs of\n"
     "                     DIR/MATH.z80 (and DIR/INIT.z80, DIR/Math.z80 if they exist) are written relative to the output file,\n"
@@ -51,7 +55,8 @@ static std::string findLib(const char* argv0, const std::string& given) {
 int main(int argc, char** argv) {
   CompileOptions o;
   std::string input, output, libDir;
-  bool repl = false, lib = true, setInit = false, setMath = false, setFloat = false;
+  std::string mapPath, mapText;
+  bool repl = false, lib = true, dataBaseGiven = false, setInit = false, setMath = false, setFloat = false;
 
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
@@ -66,8 +71,10 @@ int main(int argc, char** argv) {
     else if (a == "--math") { o.cg.mathPath = need("--math"); setMath = true; }
     else if (a == "--float-lib") { o.cg.floatPath = need("--float-lib"); setFloat = true; }
     else if (a == "--hand-math") o.cg.handMath = true;
-    else if (a == "--data-base") o.cg.dataBase = (uint32_t)strtoul(need("--data-base").c_str(), nullptr, 0);
+    else if (a == "--data-base") { o.cg.dataBase = (uint32_t)strtoul(need("--data-base").c_str(), nullptr, 0); dataBaseGiven = true; if (o.cg.heap == -1) o.cg.heap = 0; }
+    else if (a == "--heap") o.cg.heap = 1;
     else if (a == "--no-comments") o.cg.comments = false;
+    else if (a == "--map") { mapPath = need("--map"); o.cg.map = &mapText; }
     else if (a == "-O0" || a == "-O1" || a == "-O2" || a == "-O3") o.cg.optLevel = a[2] - '0';
     else if (a == "-O") o.cg.optLevel = 1;
     else if (a == "--no-stdlib") lib = false;
@@ -85,6 +92,7 @@ int main(int argc, char** argv) {
     else if (!a.empty() && a[0] == '-' && a != "-") { fprintf(stderr, "zazy: unknown option %s\n", a.c_str()); usage(); return 2; }
     else input = a;
   }
+  if (dataBaseGiven && o.cg.heap == 1) { fprintf(stderr, "zazy: --heap and --data-base exclude each other\n"); return 2; }
 
   // `--lib DIR` also says where the library files are: the INCLUDEs written into the output point there unless
   // --init / --float-lib / --math name them. MATH.z80 always (it ships with zazy), INIT.z80 and Math.z80 when DIR has them.
@@ -126,6 +134,14 @@ int main(int argc, char** argv) {
     std::ofstream f(output);
     if (!f) { fprintf(stderr, "zazy: cannot write %s\n", output.c_str()); return 1; }
     f << asmText;
+  }
+  if (!mapPath.empty()) {
+    if (mapPath == "-") printf("%s", mapText.c_str());
+    else {
+      std::ofstream m(mapPath);
+      if (!m) { fprintf(stderr, "zazy: cannot write %s\n", mapPath.c_str()); return 1; }
+      m << mapText;
+    }
   }
   return 0;
 }

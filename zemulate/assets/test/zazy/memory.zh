@@ -1,0 +1,65 @@
+#pragma once
+
+#define MEMORY_SRAM 0x8000
+#define MEMORY_SIZE 0x3FFF
+#define MEMORY_BUSY 0x8000
+
+
+void minit() {
+  asm {
+    PUSH HL   ; Temporarily save HL in stack
+    LD HL, 0  ; reset HL
+    LD ({MEMORY_SRAM}), HL; set ptr to the next free blk
+    LD HL, {MEMORY_SIZE-4}; set free to allocate memory
+    LD ({MEMORY_SRAM}+2), HL; save free to allocate memory
+    POP HL    ; Restore HL
+  };
+
+  // *(uint16_t*)() = 0; // set ptr to the next free blk
+  // *(uint16_t*)(MEMORY_SRAM + sizeof(uint16_t)) = MEMORY_SIZE; // set free to allocate memory
+}
+
+void split(void* blk, uint16_t size) {
+  void* next = (void*)((uint16_t)blk + size + sizeof(uint16_t) + sizeof(uint16_t));
+
+  *(uint16_t*)next = *(uint16_t*)blk; // copy then next block from blk 
+  // *(next + sizeof(uint16_t)) = *(uint16_t*)((uint16_t)blk + sizeof(uint16_t)) - size - sizeof(uint16_t) - sizeof(uint16_t); // set the size of the next block
+
+  *(uint16_t*)blk = next;
+}
+
+void* malloc(uint16_t size) {
+  if (size == 0) return (void*)0;
+  void* blk = (void*)MEMORY_SRAM; 
+
+  while (blk) {
+    uint16_t* sz = (uint16_t*)((uint16_t)blk + sizeof(uint16_t));
+
+    if (*sz & MEMORY_BUSY == 0 && *sz >= size) {
+      if (*sz >= size + sizeof(uint16_t) + sizeof(uint16_t)) split(blk, size);
+      *sz |= MEMORY_BUSY; // make memory busy
+
+      return (void*)((uint16_t)blk + sizeof(uint16_t) + sizeof(uint16_t));
+    }
+
+    blk = (void*)(*(uint16_t*)blk); // get next free blk
+  }
+
+  return (void*)0;
+}
+
+
+void free(void* ptr) {
+  if (ptr == 0) return;
+  *(uint16_t*)((uint16_t)ptr - sizeof(uint16_t)) &= ~MEMORY_BUSY;
+
+  // #pragma reg IX
+  // void* blk = MEMORY_SRAM; 
+
+  // while (blk && *(uint16_t*)blk) {
+  //   if (*(uint16_t*)((uint16_t)blk + sizeof(uint16_t)) & MEMORY_BUSY == 0 && *(uint16_t*)(*(uint16_t*)blk + sizeof(uint16_t)) & MEMORY_BUSY == 0) {
+  //     *(uint16_t*)((uint16_t)blk + sizeof(uint16_t)) += *(*(uint16_t*)(*(uint16_t*)blk) + sizeof(uint16_t));
+  //     *(uint16_t*)blk = *(uint16_t*)(*(uint16_t*)(*(uint16_t*)blk)); // set blk->next = next->next
+  //   } else blk = *(uint16_t*)blk;
+  // }
+}

@@ -1,0 +1,5 @@
+;; test stand-ins for the interrupt lock of the real INIT.z80 (MALLOC.z80 calls them)
+_INTR_LOCK:
+  RET
+_INTR_UNLOCK:
+  RET

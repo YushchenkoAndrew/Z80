@@ -15,7 +15,7 @@ ZAZY_INC=-I./$(ZAZY_DIR)/api
 # zazy compile settings (paths exactly as you type them on the command line)
 ZZ_MAIN=assets/zazy/main.zz
 ZZ_INIT=../lib/INIT.z80
-ZZ_FLAGS=-O1
+ZZ_FLAGS=-O3
 
 DIRS=Bus Editor Window
 TARGET=$(SOURCE)/*.cpp $(foreach dir, $(DIRS), $(addprefix $(SOURCE)/, $(dir))/*.cpp)
@@ -72,6 +72,6 @@ zazy:
 # make zz ZZ_FLAGS=-O0           # unoptimised
 # make zz ZZ_MAIN=assets/zazy/other.zz
 zz:
-	zazy $(ZZ_FLAGS) --init $(ZZ_INIT) --lib $(ZAZY_DIR)/lib $(ZZ_MAIN)
+	zazy $(ZZ_FLAGS) --init $(ZZ_INIT) --lib $(ZAZY_DIR)/lib --map - $(ZZ_MAIN)
 
 .PHONY: all init debug dev run zazy zz

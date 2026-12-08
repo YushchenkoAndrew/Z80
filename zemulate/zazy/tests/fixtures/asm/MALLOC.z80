@@ -1,0 +1,322 @@
+;; ======================================================================================
+;; MALLOC.z80 -- a first-fit heap with a free list for the zazy Z80 computer.
+;;
+;;   Nothing is assembled unless it is asked for:  DEFINE MINIT / MALLOC / FREE (and MALLOC_COLLAPSE)
+;;   before the INCLUDE, the names are the labels without the _ or @.  FREE pulls MALLOC_COLLAPSE in.
+;;
+;;   Every block starts with a 4 byte header, the data of the block follows the header:
+;;
+;;       struct Header {
+;;         void*    next;       // +0  word  address of the next block (its header), 0 = the last one
+;;         uint16_t used : 1;   // +2  word  bit 15 (bit 7 of the high byte): 1 = the block is used, 0 = it is free
+;;         uint16_t size : 15;  //           bits 14..0: bytes of data after the header (0..0x7FFF)
+;;       };
+;;
+;;   The heap is one chain of blocks in address order, the blocks touch each other:
+;;
+;;        0x8000                         0x8004+n
+;;        v                              v
+;;        +--------+-------------------+--------+------------------------+
+;;        | header |  data (used, n)   | header |  data (free)           |
+;;        +--------+-------------------+--------+------------------------+
+;;        | next ---------------------> | next = 0 (the last block)      |
+;;        | 1|0|n   |  <- _MALLOC returns | 0|0|m   |                        |
+;;                  this address (0x8004)
+;;
+;;   @MINIT makes one free block at MEMORY_SRAM_ADDR that ends at MEMORY_SRAM_ADDR+MEMORY_SRAM_SIZE, the header included.
+;;   _MALLOC takes the first free block that is big enough, and splits it when what is left over can be a
+;;   block of its own (a header and at least one byte). _FREE marks the block free and then collapses the
+;;   heap: every run of free blocks becomes one block again.
+;;
+;;   Because the size has 15 bits a block can hold 0x7FFF bytes at most, a request of 0x8000 or more always fails
+;;   (the heap itself is MEMORY_SRAM_SIZE bytes, so in practice nothing bigger than that fits).
+;;   MEMORY_SRAM_ADDR .. MEMORY_SRAM_ADDR+MEMORY_BLK_HDR-1 is the header of the first block: never write there.
+;;
+;;   Interrupts are locked (_INTR_LOCK / _INTR_UNLOCK) while the chain is changed.
+;; ======================================================================================
+
+IFNDEF MEMORY_H
+DEFINE MEMORY_H
+MEMORY_SRAM_ADDR EQU 0x8000   ; address of the first block of the heap
+MEMORY_SRAM_SIZE EQU 0x3FFF   ; size of the heap, the header of the first block included
+MEMORY_IS_BUSY   EQU 0x80     ; bit 15 of the size word, seen in its high byte: 1 = used
+MEMORY_SIZE_HI   EQU 0x7F     ; the size bits (14..8) of the high byte of the size word, bit 15 is the used flag
+MEMORY_BLK_HDR   EQU 4        ; bytes of the header: next (2) + used/size (2)
+ENDIF
+
+IFDEF FREE
+DEFINE MALLOC_COLLAPSE
+ENDIF
+
+IFDEF MINIT
+;; Example:
+;;  CALL @MINIT
+;;
+;; proc @MINIT() -> void;
+;;   One free block: next = 0, used = 0, size = MEMORY_SRAM_SIZE - MEMORY_BLK_HDR.
+;;   reg A  -- unaffected
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- unaffected
+@MINIT:
+  PUSH HL   ; Temporarily save HL in stack
+  LD HL, 0  ; reset HL
+  LD (MEMORY_SRAM_ADDR), HL; header.next = 0, it is the only block
+  LD HL, MEMORY_SRAM_SIZE-MEMORY_BLK_HDR; header.used = 0, header.size = the heap without the header of this block
+  LD (MEMORY_SRAM_ADDR+2), HL; save used/size
+  POP HL    ; Restore HL
+  RET
+ENDIF
+
+IFDEF MALLOC
+;; Example:
+;;  LD HL, 349  ; Load size that you want to allocate
+;;  CALL _MALLOC; reg HL return allocated memory, 0 when there is no free block that big
+;;
+;; proc _MALLOC(HL = size) -> HL;
+;;   Size 0 returns 0, so does a size above what the heap holds (0x8000 or more can not be a size at all). The block is NOT cleared.
+;;   reg A  -- unaffected
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- ptr to the allocated memory (0 = failed)
+;;   reg IX -- unaffected
+;;   reg F  -- unaffected
+_MALLOC:
+  CALL _INTR_LOCK; Lock interrupt from happening again
+  PUSH AF     ; Save Acc & Flag in stack
+  PUSH BC     ; Save reg BC in stack
+  PUSH DE     ; Save reg DE in stack
+  LD A, H     ; Load high byte of HL into Acc
+  OR L        ; Check if the allocated size is 0
+  JR Z, _MALLOC_end-$; If the size is 0 then just exit malloc return of 0 in reg HL
+  LD B, H     ; BC = size that we want, HL is needed for walking the chain
+  LD C, L     ; Low byte of the size
+  LD HL, MEMORY_SRAM_ADDR; Load the ptr to the first block of memory into HL
+
+_MALLOC_lp:
+  LD A, H     ; Load high byte of ptr into Acc
+  OR L        ; Check if the ptr to the blk is 0
+  JR Z, _MALLOC_end-$; Zero is the end of the chain, reg HL = 0 means out of memory
+  INC HL      ; Move the ptr to the used/size word of the blk
+  INC HL      ; (the first word is the next ptr)
+  LD E, (HL)  ; Load the low byte of the used/size word
+  INC HL      ; Move ptr to the high byte of the word
+  LD D, (HL)  ; Load the high byte of the used/size word
+  DEC HL      ; Move the ptr back to the start of the blk
+  DEC HL      ; (three steps back)
+  DEC HL      ; HL = the blk again
+  LD A, MEMORY_IS_BUSY; Load mask if for check if mem is free
+  AND D       ; Bit 15 = 1 means the blk is used
+  JR NZ, _MALLOC_nxt-$; It is used, try the next one
+  LD A, D     ; High byte of the used/size word (bit 15 is 0 here)
+  AND MEMORY_SIZE_HI; Keep the 15 bits of the size
+  LD D, A     ; DE = size of the blk
+  LD A, E     ; Low byte of the blk size
+  SUB C       ; blk size - wanted size, low byte
+  LD A, D     ; High byte of the blk size
+  SBC A, B    ; blk size - wanted size, high byte; carry = the blk is too small
+  JR NC, _MALLOC_fit-$; The blk is big enough, use it
+
+_MALLOC_nxt:
+  LD E, (HL)  ; Load the low byte of the next blk ptr
+  INC HL      ; Move the ptr to the high byte
+  LD D, (HL)  ; Load the high byte of the next blk ptr
+  EX DE, HL   ; Load into HL next blk ptr
+  JR _MALLOC_lp-$; try to allocate again
+
+_MALLOC_fit:
+  PUSH IX     ; IX is the frame ptr of the caller (if there is one), keep it
+  PUSH HL     ; Move the blk ptr
+  POP IX      ; into IX, so the header can be reached with (IX+n)
+  EX DE, HL   ; Load into HL the size of the blk
+  OR A        ; Clear the carry
+  SBC HL, BC  ; HL = how much is left over after the allocated size
+  LD A, H     ; High byte of what is left over
+  OR A        ; Is it zero?
+  JR NZ, _MALLOC_split-$; 256 bytes or more are left, split the blk
+  LD A, L     ; Low byte of what is left over
+  CP MEMORY_BLK_HDR+1; Room for a header and at least 1 byte of data?
+  JR C, _MALLOC_take-$; No, the left over is too small to be a blk. Take the whole blk
+
+_MALLOC_split:
+  LD DE, -MEMORY_BLK_HDR; DE = -header
+  ADD HL, DE  ; HL = size of the new free blk (what is left over - its header)
+  EX DE, HL   ; DE = size of the new blk (below 0x8000: used = 0)
+  PUSH IX     ; Load the blk ptr
+  POP HL      ; into HL
+  ADD HL, BC  ; Skip the data that is allocated
+  INC HL      ; Skip the header of the blk (4 times)
+  INC HL      ; 2
+  INC HL      ; 3
+  INC HL      ; 4: HL = the new free blk
+  PUSH HL     ; Save the new blk ptr
+  LD A, (IX+0); Low byte of the next ptr of the blk
+  LD (HL), A  ; new->next = blk->next, low byte
+  INC HL      ; Move to the high byte
+  LD A, (IX+1); High byte of the next ptr of the blk
+  LD (HL), A  ; new->next = blk->next, high byte
+  INC HL      ; Move to the used/size word of the new blk
+  LD (HL), E  ; new->size = left over, low byte
+  INC HL      ; Move to the high byte
+  LD (HL), D  ; new->used = 0 and new->size, high byte
+  POP HL      ; Restore the new blk ptr
+  LD (IX+0), L; blk->next = new, low byte
+  LD (IX+1), H; blk->next = new, high byte
+  LD (IX+2), C; blk->size = wanted size, low byte
+  LD A, B     ; High byte of the wanted size (below 0x80: it fitted into a blk)
+  OR MEMORY_IS_BUSY; blk->used = 1
+  LD (IX+3), A; blk->used and blk->size, high byte
+  JR _MALLOC_ptr-$; Go to return the ptr to the data
+
+_MALLOC_take:
+  LD A, (IX+3); High byte of the used/size word of the blk (used = 0)
+  AND MEMORY_SIZE_HI; Keep the 15 bits of the size
+  OR MEMORY_IS_BUSY; blk->used = 1, the size stays as it is
+  LD (IX+3), A; Save it
+
+_MALLOC_ptr:
+  PUSH IX     ; Load the blk ptr
+  POP HL      ; into HL
+  LD DE, MEMORY_BLK_HDR; Size of the header
+  ADD HL, DE  ; HL = ptr to the data of the blk
+  POP IX      ; Restore the frame ptr of the caller
+
+_MALLOC_end:
+  POP DE      ; Restore reg DE
+  POP BC      ; Restore reg BC
+  POP AF      ; Restore Acc & Flag
+  CALL _INTR_UNLOCK; Allow interrupt to happen
+  RET
+ENDIF
+
+IFDEF FREE
+;; Example:
+;;  LD HL, 0x8004 ; ptr that _MALLOC returned
+;;  CALL _FREE    ; the memory goes back to the heap
+;;
+;; proc _FREE(HL = ptr) -> void;
+;;   A ptr that is not the start of the data of a block (0, a wrong ptr) is ignored, and so is a block that is
+;;   free already. Free blocks that touch each other are joined (see _MALLOC_COLLAPSE).
+;;   reg A  -- unaffected
+;;   reg BC -- unaffected
+;;   reg DE -- unaffected
+;;   reg HL -- clobbered
+;;   reg IX -- unaffected
+;;   reg F  -- unaffected
+_FREE:
+  CALL _INTR_LOCK; Lock interrupt from happening again
+  PUSH AF     ; Save Acc & Flag in stack
+  PUSH BC     ; Save reg BC in stack
+  PUSH DE     ; Save reg DE in stack
+  LD A, H     ; Load high byte of HL into Acc
+  OR L        ; Check if the ptr is 0
+  JR Z, _FREE_end-$; free(0) does nothing
+  LD DE, -MEMORY_BLK_HDR; DE = -header
+  ADD HL, DE  ; HL = ptr to the header of the blk
+  EX DE, HL   ; DE = the blk that we look for
+  LD HL, MEMORY_SRAM_ADDR; Load the ptr to the first block of memory into HL
+
+_FREE_lp:
+  LD A, H     ; Load high byte of ptr into Acc
+  OR L        ; Check if the ptr to the blk is 0
+  JR Z, _FREE_end-$; End of the chain: it is not a blk of the heap, ignore it
+  LD A, L     ; Low byte of the blk
+  CP E        ; Is it the blk that we look for?
+  JR NZ, _FREE_nxt-$; No
+  LD A, H     ; High byte of the blk
+  CP D        ; Is it the blk that we look for?
+  JR Z, _FREE_found-$; Yes
+
+_FREE_nxt:
+  LD C, (HL)  ; Load the low byte of the next blk ptr
+  INC HL      ; Move the ptr to the high byte
+  LD B, (HL)  ; Load the high byte of the next blk ptr
+  LD H, B     ; Load into HL next blk ptr
+  LD L, C     ; Low byte
+  JR _FREE_lp-$; Look at the next blk
+
+_FREE_found:
+  INC HL      ; Move the ptr to the used/size word of the blk
+  INC HL      ; (the first word is the next ptr)
+  INC HL      ; Move ptr to the high byte of the word
+  LD A, (HL)  ; High byte of the used/size word
+  AND MEMORY_SIZE_HI; blk->used = 0 (bit 15), the size stays
+  LD (HL), A  ; Save it: the blk is free
+  CALL _MALLOC_COLLAPSE; Join the free blocks that touch each other
+
+_FREE_end:
+  POP DE      ; Restore reg DE
+  POP BC      ; Restore reg BC
+  POP AF      ; Restore Acc & Flag
+  CALL _INTR_UNLOCK; Allow interrupt to happen
+  RET
+ENDIF
+
+IFDEF MALLOC_COLLAPSE
+;; Example:
+;;  CALL _MALLOC_COLLAPSE ; join every run of free blocks into one block
+;;
+;; proc _MALLOC_COLLAPSE() -> void;
+;;   Walks the chain once. A free block that is followed by a free block takes it over: the size grows by the
+;;   size of the other block and its header, and the chain skips it. _FREE calls it, you only need it to
+;;   collapse the heap by hand. It does not lock the interrupts itself.
+;;   reg A  -- clobbered
+;;   reg BC -- clobbered
+;;   reg DE -- clobbered
+;;   reg HL -- clobbered
+;;   reg IX -- unaffected
+_MALLOC_COLLAPSE:
+  PUSH IX     ; IX is the frame ptr of the caller (if there is one), keep it
+  LD IX, MEMORY_SRAM_ADDR; IX = the first blk
+
+_MALLOC_COLLAPSE_lp:
+  LD A, (IX+3); High byte of the used/size word of the blk
+  AND MEMORY_IS_BUSY; Is the blk free (bit 15 = 0)?
+  JR NZ, _MALLOC_COLLAPSE_nxt-$; It is used, nothing to join
+  LD L, (IX+0); Low byte of the next blk ptr
+  LD H, (IX+1); High byte of the next blk ptr
+  LD A, H     ; High byte
+  OR L        ; Is there a next blk?
+  JR Z, _MALLOC_COLLAPSE_end-$; No, this is the last one
+  INC HL      ; Move the ptr to the used/size word of the next blk
+  INC HL      ; (the first word is the next ptr)
+  INC HL      ; Move ptr to the high byte of the word
+  LD A, (HL)  ; High byte of the used/size word of the next blk
+  AND MEMORY_IS_BUSY; Is the next blk free?
+  JR NZ, _MALLOC_COLLAPSE_nxt-$; No, go on with the next blk
+  LD A, (HL)  ; High byte of the used/size word of the next blk again
+  AND MEMORY_SIZE_HI; Keep the 15 bits of the size
+  LD B, A     ; B = high byte of the size of the next blk
+  DEC HL      ; Move the ptr to the low byte of the size
+  LD C, (HL)  ; BC = size of the next blk
+  DEC HL      ; Move the ptr to the high byte of its next ptr
+  LD D, (HL)  ; D = high byte of next->next
+  DEC HL      ; Move the ptr to the low byte of its next ptr
+  LD E, (HL)  ; DE = next->next
+  LD (IX+0), E; blk->next = next->next, low byte
+  LD (IX+1), D; blk->next = next->next, high byte
+  LD L, (IX+2); Low byte of the size of the blk
+  LD A, (IX+3); High byte of the used/size word of the blk (used = 0)
+  AND MEMORY_SIZE_HI; Keep the 15 bits of the size
+  LD H, A     ; HL = size of the blk
+  ADD HL, BC  ; Add the size of the next blk
+  LD BC, MEMORY_BLK_HDR; Its header is data of the big blk now
+  ADD HL, BC  ; Add the size of the header
+  LD (IX+2), L; blk->size, low byte
+  LD (IX+3), H; blk->used = 0 and blk->size, high byte
+  JR _MALLOC_COLLAPSE_lp-$; The new next blk can be free as well
+
+_MALLOC_COLLAPSE_nxt:
+  LD E, (IX+0); Low byte of the next blk ptr
+  LD D, (IX+1); High byte of the next blk ptr
+  LD A, D     ; High byte
+  OR E        ; Is there a next blk?
+  JR Z, _MALLOC_COLLAPSE_end-$; No, done
+  PUSH DE     ; Load the next blk ptr
+  POP IX      ; into IX
+  JR _MALLOC_COLLAPSE_lp-$; Look at the next blk
+
+_MALLOC_COLLAPSE_end:
+  POP IX      ; Restore the frame ptr of the caller
+  RET
+ENDIF

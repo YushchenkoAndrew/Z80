@@ -1,0 +1,36 @@
+//! --heap
+//> 1
+//> 1
+//> 1
+//> 0
+//> 0
+//> 1
+//> 1
+//> 0
+//> 0
+//> 0
+//> 16379
+//> 1
+// A block that is freed has bit 15 (MEMORY_IS_BUSY in the high byte of the size word) = 0, one that is allocated has it = 1. MEMORY.z80 is the user's own heap file.
+#include "inc/print.zh"
+#include "asm/intr.z80"
+#include "asm/MEMORY.z80"
+extern void minit() asm("@MINIT");
+uint8_t hiOf(uint16_t p) { return *(uint8_t*)(p - 1); }
+void main() {
+  minit();
+  uint16_t a = (uint16_t)malloc(10);
+  uint16_t b = (uint16_t)malloc(20);
+  uint16_t c = (uint16_t)malloc(30);
+  pu(hiOf(a) >> 7); pu(hiOf(b) >> 7); pu(hiOf(c) >> 7);          // 1 1 1: used
+  free(b);  pu(hiOf(b) >> 7);                                      // 0: freed block (it has a used neighbour on each side, so no merge)
+  free(b);  pu(hiOf(b) >> 7);                                      // 0: a second free changes nothing
+  free(0);  free(b + 3); free(0x1234);                             // ignored
+  pu(hiOf(a) >> 7); pu(hiOf(c) >> 7);                              // 1 1: neighbours untouched
+  free(a);  pu(hiOf(a) >> 7);                                      // 0: freed, merged with b behind it
+  free(c);                                                         // c is merged into the free tail
+  pu(*(uint8_t*)0x8003 >> 7);                                      // the first block (the globals, none here -> a): whole heap free again: 0
+  pu(*(uint16_t*)0x8000);                                          // next = 0: one block
+  pu((*(uint8_t*)0x8003 & 0x7F) * 256 + *(uint8_t*)0x8002);        // 16379 = 0x3FFB
+  uint16_t d = (uint16_t)malloc(100); pu(hiOf(d) >> 7);            // 1 again
+}

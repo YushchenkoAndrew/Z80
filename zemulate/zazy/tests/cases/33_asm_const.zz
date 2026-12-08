@@ -1,0 +1,36 @@
+#include "inc/print.zh"
+//> 4092
+//> 33
+//> 3
+//> 65533
+//> 8
+//> 255
+// {expression} inside asm: #define values, enumerators, sizeof, casts and operators become numbers at compile time.
+#define MEMORY_SRAM 0x8000
+#define MEMORY_SIZE 0x1000
+enum { K = 5 };
+struct P { uint8_t a; uint16_t b; };
+uint16_t r16;
+uint8_t r8;
+void main() {
+  asm {
+    LD HL, {MEMORY_SIZE-sizeof(uint16_t)-sizeof(uint16_t)}    ; {MEMORY_SIZE} in a comment stays text
+    LD ({r16}), HL
+  }
+  pu(r16);
+  asm { LD A, {K*6+3}
+        LD ({r8}), A }
+  pu(r8);
+  asm { LD HL, {sizeof(struct P)}
+        LD ({r16}), HL }
+  pu(r16);
+  asm { LD HL, {-3}
+        LD ({r16}), HL }
+  pu(r16);
+  asm("LD A, {MEMORY_SRAM >> 12}");
+  asm { LD ({r8}), A }
+  pu(r8);
+  asm { LD A, {(uint8_t)0x1FF}
+        LD ({r8}), A }
+  pu(r8);
+}

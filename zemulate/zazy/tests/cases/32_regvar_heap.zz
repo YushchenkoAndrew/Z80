@@ -1,0 +1,45 @@
+//! --heap
+#include "inc/print.zh"
+#pragma define MINIT
+#pragma define MALLOC
+#pragma define FREE
+#include "asm/intr.z80"
+#include "asm/MALLOC.z80"
+//> 32772
+//> 32772
+//> 1000
+//> 4660
+//> 3
+//> 33024
+//> 1
+//> 15
+//> 14
+//> 33024
+// In heap mode the globals that need RAM are allocated with _MALLOC (counter is the first block, 32772), the one in IY costs nothing and
+// is loaded by @ZZ_INIT. Calls to hand written routines (malloc / free / clobber(IY)) and calls through a function pointer keep IY.
+extern void  trash(void)           asm("@TRASH_IY", clobber(IY));     // asm/trashiy.z80: LD IY,0xBEEF
+#include "asm/trashiy.z80"
+struct Node { uint16_t next; uint16_t val; };
+uint16_t counter = 1000;
+#pragma reg IY
+struct Node* cur = (struct Node*)0x8100;
+uint16_t add(uint16_t a, uint16_t b) { return a + b; }
+uint16_t mul2(uint16_t a, uint16_t b) { return (a + b) * 2; }
+uint16_t (*ops[2])(uint16_t, uint16_t) = {add, mul2};
+void main() {
+  pu((uint16_t)&counter);
+  uint8_t* p = (uint8_t*)malloc(8);
+  pu((uint16_t)&counter);
+  pu(counter);
+  cur->next = 0x1234;
+  pu(cur->next);
+  free(p);
+  trash();                                // the routine destroys IY, the compiler brackets the call with PUSH IY / POP IY
+  pu(cur->next == 0x1234 ? 3 : 0);
+  pu((uint16_t)cur + 0);
+  uint8_t k = 1;
+  pu(ops[0](1, 0));
+  pu(ops[k](3, 4) + 1);                   // an expression as the callee: its address is parked on the stack, IX carries it
+  pu(ops[k](1, 1) + ops[0](10, 0));       // 4 + 10
+  pu((uint16_t)cur);
+}

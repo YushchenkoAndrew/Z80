@@ -1,0 +1,28 @@
+#include "inc/print.zh"
+//> 4660
+//> 22136
+//> 4660
+//> 22136
+//> 9
+//> 8
+//> 1
+// blk[n] on a pointer in IY: the offset is n * sizeof(*blk) (also > 127), the same as with the pointer in RAM.
+struct S { uint8_t a; uint16_t w; uint8_t pad[10]; };         // 13 bytes
+#pragma reg IY
+uint16_t* blk;
+uint16_t other[8];
+struct S* sp;
+void main() {
+  blk = other;
+  blk[3] = 0x1234;
+  blk[7] = 0x5678;
+  pu(other[3]); pu(other[7]);
+  pu(blk[3]); pu(blk[7]);
+  sp = (struct S*)0x9000;
+  sp[0].w = 5;
+  sp[1].w = 9;
+  sp[1].a = 8;
+  pu(((struct S*)0x9000)[1].w); pu(((struct S*)0x9000)[1].a);
+  sp[10].a = 1;                                    // offset 130: beyond (IY+d)
+  pu(*(uint8_t*)(0x9000 + 130));
+}

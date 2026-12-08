@@ -1,0 +1,80 @@
+#include "inc/print.zh"
+//> 1000
+//> 65531
+//> 7
+//> 0
+//> 1005
+//> 65521
+//> 8
+//> 32
+//> 1006
+//> 65520
+//> 9
+//> 31
+//> 990
+//> 3018
+//> 143
+//> 279
+//> 40
+//> 1
+//> 0
+//> 1
+//> 71
+//> 2083
+//> 65236
+//> 1
+//> 65461
+//> 81
+//> 2458
+//> 9
+//> 4
+//> 9
+//> 3
+//> 81
+//> 82
+//> 83
+//> 2458
+//> 2457
+//> 0
+//> 1
+//> 33
+//> 33
+//> 77
+//> 29
+// variables in the shadow bank (#pragma reg BC' DE' H' L'): every access is EXX .. EXX; the results are those of the same program with the variables in RAM
+#pragma reg BC'
+uint16_t w1 = 1000;
+#pragma reg DE'
+int16_t w2 = -5;
+#pragma reg H'
+uint8_t b1 = 7;
+#pragma reg L'
+uint8_t b2;
+uint8_t* ptr;
+uint8_t mem[40];
+uint8_t twice(uint8_t x) { return x + x; }
+uint16_t mix(uint16_t a, uint8_t b) { return a * 2 + b; }
+void main() {
+  pu(w1); pu((uint16_t)w2); pu(b1); pu(b2);
+  w1 += 5; w2 = w2 * 3; b1 = b1 + b2 + 1; b2 = b1 << 2;
+  pu(w1); pu((uint16_t)w2); pu(b1); pu(b2);
+  w1++; w2--; b1++; b2--;
+  pu(w1); pu((uint16_t)w2); pu(b1); pu(b2);
+  uint16_t t = w1 + w2; pu(t);
+  t = w1 * 3; pu(t);
+  t = w1 / 7; pu(t);
+  pu(b1 * b2); pu(b1 + b2); pu(b1 < b2); pu(b1 == 8); pu(w1 > 1000);
+  b1 = twice(b2) + b1; pu(b1);
+  w1 = mix(w1, b1); pu(w1);
+  w2 = -300; pu((uint16_t)w2); pu(w2 < 0); w2 >>= 2; pu((uint16_t)w2);
+  for (uint8_t i = 0; i < 5; i++) { b1 += i; w1 += b1; }
+  pu(b1); pu(w1);
+  ptr = mem; ptr++; ptr += 3; *ptr = 9; ptr[2] = 4; pu(mem[4]); pu(mem[6]); pu(*ptr); ptr--; pu((uint16_t)(ptr - mem));
+  uint8_t old = b1++; pu(old); pu(b1); old = ++b1; pu(old);
+  uint16_t o2 = w1--; pu(o2); pu(w1);
+  w1 = 0xFFFF; w1++; pu(w1);
+  b1 = 255; b1 += 2; pu(b1);
+  b2 = b1 = 33; pu(b1); pu(b2);
+  if (w1 == 0 && b2) pu(77);
+  while (b2 > 30) b2 -= 2; pu(b2);
+}

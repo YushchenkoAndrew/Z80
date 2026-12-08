@@ -1,0 +1,20 @@
+#include "inc/print.zh"
+//> 88
+//> 12
+//> 12
+//> 5
+// several declarations in the init of a for: they share the loop's scope and keep their frame slots while the body declares more locals.
+void main() {
+  uint16_t t = 0;
+  for (uint8_t i = 0, j = 10; i < 4; i++, j += 2) t += j * i;
+  pu(t);
+  uint16_t u = 0;
+  for (uint8_t i = 0, k = 1; i < 3; i++) { for (uint8_t q = 5, m = 2; q < 6; q++) u += m + k; k++; }
+  pu(u);
+  uint16_t w = 0;
+  for (uint8_t i = 0, k = 1; i < 3; i++) { for (uint8_t i = 5, m = 2; i < 6; i++) w += m + k; k++; }
+  pu(w);
+  uint8_t last = 0;
+  for (uint8_t a = 1, b = 2; a < 4; a++) { uint8_t c = a + b; last = c; }
+  pu(last);
+}

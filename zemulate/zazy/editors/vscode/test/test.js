@@ -245,6 +245,15 @@ t('macroUses: #define names are found where they are used (also in #ifdef), not 
   const uses = w4.macroUses(f, text).map(u => (u.line + 1) + ':' + u.col + ':' + u.len);
   assert.deepStrictEqual(uses, ['3:7:7', '5:12:7', '7:9:8', '7:23:7']);
 });
+t('macroUses: a #define inside the braces of an asm block is a use, the rest of the asm is not', () => {
+  const dir = path.join(__dirname, 'fixtures', 'proj3');
+  const f = path.join(dir, 'macros2.zz');
+  const text = '#define BASE 0x8000\nvoid f() {\n  asm { LD ({BASE}), HL ; {BASE} in a comment\n  LD HL, BASE\n  LD A, {BASE >> 8} }\n}\n';
+  const w5 = new Workspace(Object.assign({}, host, { includeDirs: [dir], zazyFiles: () => [] }));
+  w5.setTextIfDifferent(f, text);
+  const uses = w5.macroUses(f, text).map(u => (u.line + 1) + ':' + u.col + ':' + u.len);
+  assert.deepStrictEqual(uses, ['3:13:4', '5:9:4']);
+});
 t('built-in syntax check: more than 3 parameters', () => {
   const { checkSyntax } = require('../src/syntax');
   const m = src => checkSyntax(src).map(d => (d.line + 1) + ':' + d.col + ' ' + d.message.slice(0, 20));
@@ -315,5 +324,48 @@ t('grammar: #pragma optimize O2 / O2 on / O2 off are highlighted', () => {
   assert.deepStrictEqual(scopes('#pragma optimize push 2').slice(3), ['push:optimize', '2:optlevel']);
   assert.deepStrictEqual(scopes('#pragma optimize pop').slice(3), ['pop:optimize']);
   assert.strictEqual(scopes('#pragma optimized O2'), null);
+});
+t('#pragma reg: the variable below it, hover on both, grammar', () => {
+  const f = path.join(fx, 'reg.zz');
+  const text = ['struct B { uint16_t n; };', '#pragma reg IY', 'struct B* blk;', 'uint8_t other;', '#pragma reg IYL', '', 'uint8_t ticks;', 'void main() { blk->n = 1; }'].join('\n') + '\n';
+  const w = new Workspace(Object.assign({}, host, { zazyFiles: () => [f] }));
+  w.setTextIfDifferent(f, text);
+  const syms = w.index(f) ? w.index(f).symbols : [];
+  const reg = syms.filter(x => x.reg).map(x => [x.name, x.reg]);
+  assert.deepStrictEqual(reg, [['blk', 'IY'], ['ticks', 'IYL']]);                                          // the next variable only
+  const hv = w.hover(f, text, text.indexOf('blk;') + 1);
+  assert(/Lives in register \*\*IY\*\*/.test(hv.markdown), hv.markdown);
+  const hp = w.hover(f, text, text.indexOf('pragma reg IY') + 3);
+  assert(/Applies to `blk` \(IY\)/.test(hp.markdown), hp.markdown);
+  assert(!/Lives in register/.test(w.hover(f, text, text.indexOf('other;') + 1).markdown));
+  const g = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'syntaxes', 'zazy.tmLanguage.json'), 'utf8'));
+  const rule = g.repository.preprocessor.patterns.find(r => r.match && /\(reg\)/.test(r.match));
+  assert(rule, 'grammar rule');
+  const m = new RegExp(rule.match).exec('#pragma reg IYL');
+  assert.deepStrictEqual([m[3], m[4]], ['reg', 'IYL']);
+  assert.strictEqual(new RegExp(rule.match).exec('#pragma regs IY'), null);
+});
+t('union, unnamed union members, bit-fields: indexer + completion after `.`', () => {
+  const f = path.join(fx, 'un.zz');
+  const text = ['union W { uint8_t b[2]; uint16_t w; };', 'struct R { uint8_t kind : 3; uint8_t flag : 1; union { uint8_t lo; uint16_t all; }; };', 'struct R r;', 'union W u;', 'void main() { r.; }'].join('\n') + '\n';
+  const w = new Workspace(Object.assign({}, host, { zazyFiles: () => [f] }));
+  w.setTextIfDifferent(f, text);
+  const syms = w.index(f).symbols.map(x => x.name);
+  assert(syms.includes('W') && syms.includes('R') && syms.includes('r') && syms.includes('u'), syms.join());
+  const items = w.complete(f, text, text.indexOf('r.;') + 2).map(i => i.label);
+  for (const m of ['kind', 'flag', 'lo', 'all']) assert(items.includes(m), m + ' in ' + items.join());   // unnamed union members complete on the struct
+});
+t('grammar: volatile / inline / union / #pragma used / shadow #pragma reg', () => {
+  const g = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'syntaxes', 'zazy.tmLanguage.json'), 'utf8'));
+  const all = JSON.stringify(g);
+  for (const w of ['volatile', 'inline', 'union']) assert(new RegExp('\\b' + w + '\\b').test(all), w);
+  const used = g.repository.preprocessor.patterns.find(r => r.match && /\(used\)/.test(r.match));
+  assert(used, 'used rule');
+  assert(new RegExp(used.match).test('#pragma used') && !new RegExp(used.match).test('#pragma usedx'));
+  const rule = g.repository.preprocessor.patterns.find(r => r.match && /\(reg\)/.test(r.match));
+  const m = new RegExp(rule.match).exec("#pragma reg BC'");
+  assert.deepStrictEqual([m[3], m[4]], ['reg', "BC'"]);
+  const sn = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'snippets', 'zazy.json'), 'utf8'));
+  assert(sn['pragma used'] && sn.union && sn.bitfields && !sn.used);
 });
 console.log('\n' + n + ' passed' + (process.exitCode ? ', some FAILED' : ''));
