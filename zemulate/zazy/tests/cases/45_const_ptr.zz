@@ -1,0 +1,35 @@
+#include "inc/print.zh"
+//> 240
+// `T* const p`: the pointer itself is read only (what it points to is not), `const T* p`: the opposite
+struct Inode { uint8_t a; uint8_t b; };
+struct Inode g1;
+struct Inode g2;
+struct Inode* const root = &g1;                 // global const pointer, initialised
+struct Inode* const table[2] = { &g1, &g2 };    // array of const pointers
+typedef struct Inode* InodePtr;
+
+uint8_t fill(struct Inode* const dir, uint8_t v) {   // parameter: dir cannot change, *dir can
+    dir->a = v;
+    dir->b = v + 1;
+    return dir->a + dir->b;
+}
+
+uint8_t walk(const uint8_t* s) {                 // pointee const, the pointer moves
+    uint8_t n = 0;
+    while (*s) { n += *s; s++; }
+    return n;
+}
+
+void main() {
+    struct Inode* const p = &g2;                 // local const pointer
+    uint8_t r = fill(p, 3);                      // 3 + 4 = 7
+    root->a = 10;
+    table[1]->b = 20;
+    InodePtr const q = &g1;                      // typedef'd pointer, const
+    q->b = 5;
+    struct Inode* const* pp = &p;                // pointer to a const pointer
+    uint8_t v = (*pp)->a;                        // 3
+    uint8_t* x = &g1.a;                          // plain pointer taken from a const one
+    x++;
+    pu(r + g1.a + g2.b + v + *x + walk("ab"));  // 7 + 10 + 20 + 3 + 5 + 195 = 240
+}

@@ -118,5 +118,20 @@ else:
     for row in sec[1:]:
         if not (len(row) > starts and row[ends - 1].isdigit() and row[ends] == " " and row[starts] != " " and row[starts - 1] == " "):
             bad += 1; print("FAIL --map: row not aligned with the header: %r / %r" % (hdr, row))
+
+# ---- `T* const` makes the pointer read only, `const T*` makes what it points to read only
+CP = "uint8_t a; uint8_t b;\n"
+error("const pointer: assignment", CP + "void main() { uint8_t* const p = &a; p = &b; }\n", "read-only")
+error("const pointer parameter: assignment", CP + "void f(uint8_t* const p) { p = &b; }\nvoid main() { f(&a); }\n", "read-only")
+error("const pointer: ++", CP + "void main() { uint8_t* const p = &a; p++; }\n", "const")
+error("const pointer: +=", CP + "void main() { uint8_t* const p = &a; p += 1; }\n", "read-only")
+error("const pointer in a typedef", CP + "typedef uint8_t* P;\nvoid main() { const P p = &a; p = &b; }\n", "read-only")
+error("const pointer element of an array", CP + "uint8_t* const t[2] = { &a, &b };\nvoid main() { t[0] = &b; }\n", "read-only")
+error("pointer to a const pointer: *pp", CP + "void main() { uint8_t* const q = &a; uint8_t* const* pp = &q; *pp = &b; }\n", "read-only")
+ok("const pointer: the pointee is writable", CP + "void main() { uint8_t* const p = &a; *p = 3; p[0] = 4; }\n")
+ok("const pointer: copied into a plain pointer", CP + "void main() { uint8_t* const p = &a; uint8_t* q = p; q++; q = &b; }\n")
+ok("pointer to const data moves", CP + "void main() { const uint8_t* p = &a; p++; p = &b; }\n")
+error("pointer to const data: *p", CP + "void main() { const uint8_t* p = &a; *p = 1; }\n", "read-only")
+
 print("features: %s" % ("%d problem(s)" % bad if bad else "ok"))
 sys.exit(1 if bad else 0)

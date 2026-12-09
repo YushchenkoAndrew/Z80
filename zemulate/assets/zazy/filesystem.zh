@@ -102,7 +102,7 @@ static void truncate(struct Inode* const ind) {
   }
 }
 
-static uint8_t file_read(struct Inode* const ind, void* const buf, struct Span* const span) {
+static uint8_t file_read(struct Inode* const ind, void* buf, struct Span* const span) {
   if (span->offset > ind->size) return 0;
   uint16_t n = umin16(ind->size - span->offset, span->size);
   if (n == 0) return memset(buf, 0, span->size), 1;
@@ -122,7 +122,7 @@ static uint8_t file_read(struct Inode* const ind, void* const buf, struct Span* 
   return 1;
 }
 
-static uint8_t file_write(struct Inode* const ind, void* const buf, struct Span* const span) {
+static uint8_t file_write(struct Inode* const ind, void* buf, struct Span* const span) {
   if (span->offset > ind->size) return 0;
   uint16_t n = umin16(FS_MAX_FILE - ind->size, span->size);
   ind->size = umax16(ind->size, span->offset + span->size);
@@ -147,7 +147,6 @@ static uint16_t dir_items(struct Inode* const dir) { return is_dir(dir) && dir->
 
 static uint16_t dir_find(struct Inode* const dir, const uint8_t* filename) {
   if (is_dir(dir) == 0) return 0;
-  puts(filename);
 
   const uint16_t n = dir_items(dir);
   struct Dirent entry; struct Span span; span.size = sizeof(struct Dirent);
@@ -209,29 +208,68 @@ static uint16_t dir_remove(struct Inode* const dir, const uint8_t* const filenam
   return 0;
 }
 
-static uint16_t namei(struct Inode* const dir, const uint8_t* filename) {
-  const uint8_t n = strlen(filename);
+static uint16_t namei_parent(struct Inode* dir, const uint8_t* path, uint8_t* outs) {
+  const uint8_t n = strlen(path); memset(outs, 0, FS_MAX_FILENAME);
   if (n == 0) return 0;
 
-  uint16_t prev = filename[0] == '/';
+  uint16_t prev = path[0] == '/';
   if (prev) dir = inode(1);
 
-  for (uint8_t j = prev; j < n; j++) {
-    if (filename[j] != '/') continue;
-    if (is_dir(dir) == 0) return 5;
+  for (uint8_t j = prev; j <= n; j++) {
+    if (path[j] != '/' && path[j] != '\0') continue;
 
     const uint8_t len = j - prev;
-    // if (len == 1) continue;
+    const void* ptr = (void*)((uint16_t)path + prev); prev = j + 1;
 
-    uint8_t* const str = malloc(len + 1); memcpy(str, (void*)((uint16_t)filename + prev), len); str[len] = 0;
-    puts(str);
+    if (is_dir(dir) == 0 || len > FS_MAX_FILENAME) return 0;
+    if (len == 0) continue;
 
-    const uint16_t next = dir_find(dir, str); free(str); prev = j;
+    memcpy(outs, ptr, len); outs[len] = 0;
 
-    if (next == 0) return 0;
-    else dir = inode(next);
+    uint8_t k = j; while (path[k] == '/')  k++;
+    if (path[k] == '\0') break; // Check if the component is last
+
+    if (const uint16_t next = dir_find(dir, outs)) dir = inode(next); else return 0;
   }
 
-  // return inode_of(dir);
-  return 9;
+  return inode_of(dir);
+}
+
+static uint16_t namei(struct Inode* dir, const uint8_t* path) {
+  const uint8_t n = strlen(path); if (n == 0) return 0;
+  uint8_t name[FS_MAX_FILENAME+1];
+
+  const uint16_t parent = namei_parent(dir, path, name);
+  if (parent == 0) return 0;
+  if (strlen(name) == 0) return parent;
+
+  const uint16_t file = dir_find(inode(parent), name);
+  if (file != 0 && !(path[n-1] == '/' && is_dir(inode(file)) == 0)) return file;
+  else return 0;
+}
+
+
+uint16_t create(struct Inode* dir, const uint8_t* path, uint8_t mode) {
+  // TODO: impl this file creation
+  return 0;
+}
+
+
+uint16_t test() {
+  FS_SUPER_BLOCK->firstdatazone = (void*)((uint16_t)FS_SUPER_BLOCK + (FS_MAX_INODES + 1) * sizeof(struct Inode));
+
+  struct Inode* const dir = inode(alloc_inode());
+  dir->mode = FS_TYPE_DIR; dir->direct = dir->indirect = 0; dir->size = 0;
+  // dir->direct = alloc_zone(); 
+
+  struct Inode* const ind = inode(alloc_inode());
+  ind->mode = FS_TYPE_FILE; ind->size = 0; ind->direct = ind->indirect = 0;
+
+  dir_add(dir, ind, "test");
+
+  uint8_t name[FS_MAX_FILENAME+1];
+  const uint8_t t = namei_parent(dir, "/test2/", name);
+  puts(" ==  "); puts(name);
+
+  return namei(dir, "/test/");
 }

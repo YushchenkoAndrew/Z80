@@ -2,35 +2,12 @@
 #pragma asm ALLOWED_INTERRUPTS EQU IM_KEYBOARD
 
 
-uint8_t test = 0;
-
 void setup() {
   lcd_init(); puts("test2");
-
-  FS_SUPER_BLOCK->firstdatazone = (void*)((uint16_t)FS_SUPER_BLOCK + (FS_MAX_INODES + 1) * sizeof(struct Inode));
-
-  struct Inode* const dir = inode(alloc_inode());
-  dir->mode = FS_TYPE_DIR; dir->direct = dir->indirect = 0; dir->size = 0;
-  // dir->direct = alloc_zone(); 
-
-
-  struct Inode* const ind = inode(alloc_inode());
-  ind->mode = FS_TYPE_FILE; ind->size = 0; ind->direct = ind->indirect = 0;
-
-  dir_add(dir, ind, "test");
-
-  test++;
-
-  // hex_display(ind);
-  // hex_display(dir->direct);
-
-  
-  hex_display((uint8_t)namei(dir, "/test"));
+  hex_display((uint8_t)test());
 }
 
 void main() {
-  test = inb(0);
-  outb(0, test);
-
+  outb(0, inb(0));
   // hex_display((uint8_t)dir_find("test"));
 }

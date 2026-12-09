@@ -156,7 +156,7 @@ class Workspace {
       if (this.isAsm(f)) continue;
       const ix = this.index(f);
       if (!ix) continue;
-      for (const s of ix.symbols) if (GLOBAL_KINDS.has(s.kind) && s.global !== false) res.push(Object.assign({ file: f }, s));
+      for (const s of ix.symbols) if (GLOBAL_KINDS.has(s.kind) && s.global !== false && !(s.isStatic && f !== file)) res.push(Object.assign({ file: f }, s));
     }
     return res;
   }

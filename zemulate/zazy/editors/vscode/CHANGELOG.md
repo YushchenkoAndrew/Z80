@@ -1,3 +1,6 @@
+# 0.3.28
+* `static` follows the compiler: a `static` function or global is private to the file that declares it (headers included). It is no longer offered by completion, hover or go to definition from another file, and two files can each have a `static` of the same name. The compiler's error `'name' is static in <file> and can only be used there` shows as a squiggle as usual.
+
 # 0.3.27
 * New language features follow the compiler: `volatile`, `inline` (and `static inline`), `union` (also an unnamed `union { }` inside a struct: its members are completed on the struct), bit-fields (`uint8_t a : 3;`) and designated initializers are highlighted, indexed and have hover texts and snippets (`union`, `bitfields`, `desig`, `sinline`, `vport`).
 * `used` is a pragma now: `#pragma used` in front of the function (completion, hover, highlighting, `pused` snippet). The old `used` keyword is gone from the grammar.

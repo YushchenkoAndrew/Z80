@@ -387,7 +387,7 @@ function indexSource(text, knownTypedefs = new Set()) {
       } else {
         const sym = mk(ctx.global === false ? 'local' : 'variable', nameTok, {
           detail: (isStatic ? 'static ' : '') + (isExtern ? 'extern ' : '') + (quals.includes('const') && !type.startsWith('const') ? 'const ' : '') + shown(nameTok.v) + (addr ? ' __at(' + addr + ')' : ''),
-          type, global: ctx.global !== false, isExtern, hasInit, doc: docAbove(lines, nameTok.line),
+          type, global: ctx.global !== false, isExtern, isStatic, hasInit, doc: docAbove(lines, nameTok.line),
         });
         if (ctx.global === false) { sym.scopeFrom = toks[start].off; sym.scopeTo = ctx.to; ctx.locals && ctx.locals.push(sym); }
         symbols.push(sym);

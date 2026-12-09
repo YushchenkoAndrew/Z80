@@ -162,7 +162,7 @@ private:
     }
     // `uint8_t const x`
     while (check(W_CONST) || check(W_VOLATILE)) { if (check(W_CONST)) s.isConst = true; else s.isVolatile = true; advance(); }
-    if (s.isConst) s.type = Types::constOf(s.type);
+    if (s.isConst) s.type = s.type->kind == Type::PTR ? Types::selfConstOf(s.type) : Types::constOf(s.type);       // `const P x` with a pointer typedef: the pointer is const
     if (s.isVolatile) s.type = Types::volatileOf(s.type);
     (void)first;
     return s;
@@ -291,7 +291,7 @@ private:
     while (check(STAR)) {
       advance();
       base = Types::ptr(base, base->kind != Type::PTR && base->isConst, base->kind != Type::PTR && base->isVolatile);
-      while (check(W_CONST) || check(W_VOLATILE)) advance();          // `* const` / `* volatile` : the pointer itself, ignored
+      while (check(W_CONST) || check(W_VOLATILE)) { if (check(W_CONST)) base = Types::selfConstOf(base); advance(); }     // `* const`: the pointer itself is read only (`* volatile` on the pointer is ignored)
     }
     // nested declarator: `void (*handler)(uint8_t)`, `uint8_t (*table[4])(void)`
     if (check(LEFT_BRACE) && checkAt(1, STAR)) {

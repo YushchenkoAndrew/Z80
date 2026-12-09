@@ -40,6 +40,7 @@ struct Type {
   uint32_t count = 0;            // ARRAY: length
   StructDef* sdef = nullptr;     // STRUCT
   bool isConst = false;          // const-qualified (for PTR: pointee is const, e.g. const uint8_t*)
+  bool selfConst = false;        // PTR only: the pointer itself is const (`T* const p`), its value cannot change
   bool isVolatile = false;       // volatile-qualified (for PTR: pointee is volatile, e.g. volatile uint8_t*): every access really happens
   std::vector<Type*> params;     // FUNC
 
@@ -123,6 +124,12 @@ inline Type* constOf(Type* t) {
   Type* c = make(t->kind); *c = *t; c->isConst = true; return c;
 }
 
+// `T* const`: a copy of the pointer type whose own value is read only (isConst stays what the pointer points to)
+inline Type* selfConstOf(Type* t) {
+  if (t->selfConst) return t;
+  Type* c = make(t->kind); *c = *t; c->selfConst = true; return c;
+}
+
 inline Type* volatileOf(Type* t) {
   if (t->isVolatile) return t;
   Type* c = make(t->kind); *c = *t; c->isVolatile = true; return c;
@@ -131,9 +138,9 @@ inline Type* volatileOf(Type* t) {
 // is an access to an object of this type volatile (a pointer type says it of what it points to, not of itself)
 inline bool isVolatileObj(const Type* t) { return t && t->isVolatile && t->kind != Type::PTR && t->kind != Type::ARRAY; }
 
-// is the object itself read only (a const pointer *to* data is not)
+// is the object itself read only (a pointer *to* const data is not, a `T* const` is)
 inline bool readOnly(const Type* t) {
-  if (t->kind == Type::PTR) return false;
+  if (t->kind == Type::PTR) return t->selfConst;
   if (t->kind == Type::ARRAY) return readOnly(t->base);
   return t->isConst;
 }

@@ -151,6 +151,7 @@ C, reduced to what is useful here.
 
 * Types: `void uint8_t uint16_t int8_t int16_t` (also `char` = `uint8_t`), `float_16t`, `float_24t` (see *Floating point*), pointers, arrays
   (multi-dimensional too), `struct` (nested), `union`, bit-fields, `enum`, `typedef`, `const`, `volatile`, `static`, `inline`, `sizeof`.
+* `const` as in C: `const T* p` keeps what `p` points to read only, `T* const p` keeps the pointer itself read only (no `p = ..`, `p++`, `p += ..`; `*p` and `p->f` stay writable), `const T* const p` both. Parameters, locals, globals, array elements and typedef'd pointers (`const P p`) follow the same rule.
 * Statements: `if else while do for switch case default break continue goto return`, blocks with
   local declarations anywhere, initializers `= {..}` / `= "text"` (also for locals).
 * Expressions: all C operators (`?:`, `,`, compound assignment, `++ --`, casts, `&x`, `*p`, `p->f`,

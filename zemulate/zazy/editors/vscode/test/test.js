@@ -369,3 +369,32 @@ t('grammar: volatile / inline / union / #pragma used / shadow #pragma reg', () =
   assert(sn['pragma used'] && sn.union && sn.bitfields && !sn.used);
 });
 console.log('\n' + n + ' passed' + (process.exitCode ? ', some FAILED' : ''));
+
+// ---- static: private to the declaring file
+{
+  const files = {
+    '/v/a.zz': '#include "b.zh"\nstatic uint8_t hidden;\nstatic void priv() { }\nuint8_t shared;\nvoid main() { hidden = 1; shared = 2; priv(); }\n',
+    '/v/b.zh': 'static uint8_t hh;\nstatic void bp() { }\nuint8_t pub;\n',
+    '/v/c.zz': '#include "a.zz"\nvoid f() { }\n',
+  };
+  const vh = {
+    readFile: p => files[p] === undefined ? null : files[p],
+    exists: p => files[p] !== undefined,
+    listDir: () => null, includeDirs: [], libDirs: [], stdlib: false,
+    asmFiles: () => [], zazyFiles: () => Object.keys(files),
+  };
+  const w = new Workspace(vh);
+  const names = f => w.globals(f).map(g => g.name);
+  t('static: visible in its own file', () => {
+    const n = names('/v/a.zz');
+    assert(n.includes('hidden') && n.includes('priv') && n.includes('shared') && n.includes('pub'));
+  });
+  t('static: not offered from a file that includes the declaring file', () => {
+    const n = names('/v/c.zz');
+    assert(!n.includes('hidden') && !n.includes('priv') && !n.includes('hh') && !n.includes('bp'));
+    assert(n.includes('shared') && n.includes('pub'));
+  });
+  t('static: a header static is private to the header', () => {
+    assert(!names('/v/a.zz').includes('hh') && !names('/v/a.zz').includes('bp'));
+  });
+}

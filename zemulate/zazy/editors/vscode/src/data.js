@@ -9,7 +9,7 @@ const KEYWORD_DOCS = {
   asm: '`asm { ... }` raw Z80 asm. `{name}` expands to the operand of a C variable (`IX+3` for a local, `_name` for a global, the label for a function), so write `({x})` for a memory operand.\n\nAfter a function declarator: `asm("@LABEL", in(HL, A), out(HL), clobber(AF, DE))` binds an `extern` to a hand written routine; on a definition `asm("@LABEL")` only names the label.',
   __at: '`uint8_t port __at(0x7000);` pins a global to an address (memory mapped I/O), no storage is allocated.',
   extern: 'Declares something defined elsewhere. For functions combine with `asm("@LABEL", in(...), out(...), clobber(...))` to call a routine from your asm libraries.',
-  static: 'Local to this file; an unused `static` function is not emitted (also at `-O0`). `static inline` is expanded at its calls.',
+  static: 'Private to the file that declares it, headers included: another file cannot use it (`\'name\' is static in <file>`), and two files may each have a `static` of the same name. An unused `static` function is not emitted (also at `-O0`). `static inline` is expanded at its calls.',
   const: 'Read only. Initialised `const` globals live in ROM.',
   sizeof: 'Size in bytes. Structs are packed, pointers are 2 bytes.',
   typedef: 'Names a type, also function pointer types: `typedef void (*task_t)(void);`.',

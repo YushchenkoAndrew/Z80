@@ -11,9 +11,6 @@ INCLUDE "../lib/UTILS.z80"
 ALLOWED_INTERRUPTS EQU IM_KEYBOARD
 
 ;; Variables
-ZZ_DATA EQU MEMORY_SRAM_ADDR+MEMORY_BLK_HDR
-_test EQU ZZ_DATA+0
-ZZ_BSS EQU ZZ_DATA+1
 
 ;;
 ;; func zone(uint16_t i) -> void*;
@@ -900,9 +897,6 @@ ZZ_BSS EQU ZZ_DATA+1
   LD HL, 0
   JP @dir_find__ret
 @dir_find__L0:
-  LD L, (IX+2)
-  LD H, (IX+3)
-  RST 0x18
   LD L, (IX+0)
   LD H, (IX+1)
   CALL @dir_items
@@ -1185,13 +1179,185 @@ ZZ_BSS EQU ZZ_DATA+1
   RET
 
 ;;
-;; func namei(struct Inode* dir, const uint8_t* filename) -> uint16_t;
+;; func namei_parent(struct Inode* dir, const uint8_t* path, uint8_t* outs) -> uint16_t;
 ;;   arg 1 dir -- reg HL
-;;   arg 2 filename -- reg DE
+;;   arg 2 path -- reg DE
+;;   arg 3 outs -- reg BC
+;;   ret -- reg HL
+@namei_parent:
+  PUSH IX                 ; Save the frame ptr of the caller
+  LD IX, 0xFFF0           ; Reserve 16 byte(s) for the frame
+  ADD IX, SP
+  LD SP, IX
+  LD (IX+0), L
+  LD (IX+1), H
+  LD (IX+2), E
+  LD (IX+3), D
+  LD (IX+4), C
+  LD (IX+5), B
+  LD L, E
+  LD H, D
+  CALL @STRLEN
+  LD (IX+6), L
+  LD L, (IX+4)
+  LD H, (IX+5)
+  LD E, 0
+  LD BC, 0x0E
+  CALL @MEMSET
+  LD A, (IX+6)
+  OR A
+  JR NZ, @namei_parent__L0-$
+  LD HL, 0
+  JP @namei_parent__ret
+@namei_parent__L0:
+  LD L, (IX+2)
+  LD H, (IX+3)
+  LD A, (HL)
+  CP 0x2F
+  JR Z, @namei_parent__L1-$
+  XOR A
+  JR @namei_parent__L2-$
+@namei_parent__L1:
+  LD A, 1
+@namei_parent__L2:
+  LD L, A
+  LD H, 0
+  LD (IX+7), A
+  LD (IX+8), H
+  LD A, H
+  OR L
+  JR Z, @namei_parent__L3-$
+  LD HL, 1
+  CALL @inode
+  LD (IX+0), L
+  LD (IX+1), H
+@namei_parent__L3:
+  LD L, (IX+7)
+  LD (IX+9), L
+  JP @namei_parent__L4
+@namei_parent__L4b:
+  LD L, (IX+9)
+  LD H, 0
+  LD E, (IX+2)
+  LD D, (IX+3)
+  ADD HL, DE
+  LD A, (HL)
+  CP 0x2F
+  JR Z, @namei_parent__L7-$
+  LD L, (IX+9)
+  LD H, 0
+  ADD HL, DE
+  LD A, (HL)
+  OR A
+  JP NZ, @namei_parent__L5
+@namei_parent__L7:
+  LD A, (IX+9)
+  LD L, A
+  LD H, 0
+  LD E, (IX+7)
+  LD D, (IX+8)
+  OR A
+  SBC HL, DE
+  LD (IX+10), L
+  LD L, (IX+2)
+  LD H, (IX+3)
+  ADD HL, DE
+  LD E, L
+  LD D, H
+  LD A, (IX+9)
+  LD L, A
+  LD H, 0
+  INC HL
+  LD (IX+7), L
+  LD (IX+8), H
+  LD L, (IX+0)
+  LD H, (IX+1)
+  CALL @is_dir
+  OR A
+  JR Z, @namei_parent__L9-$
+  LD A, 0x0E
+  CP (IX+10)
+  JR NC, @namei_parent__L8-$
+@namei_parent__L9:
+  LD HL, 0
+  JR @namei_parent__ret-$
+@namei_parent__L8:
+  LD A, (IX+10)
+  OR A
+  JR Z, @namei_parent__L5-$
+  LD A, (IX+10)
+  LD H, 0
+  LD B, H
+  LD C, A
+  LD L, (IX+4)
+  LD H, (IX+5)
+  CALL @MEMCPY
+  LD L, (IX+10)
+  LD H, 0
+  LD E, (IX+4)
+  LD D, (IX+5)
+  ADD HL, DE
+  LD (HL), 0
+  LD B, (IX+9)
+  JR @namei_parent__L11-$
+@namei_parent__L11b:
+  INC B
+@namei_parent__L11:
+  LD L, B
+  LD H, 0
+  LD E, (IX+2)
+  LD D, (IX+3)
+  ADD HL, DE
+  LD A, (HL)
+  CP 0x2F
+  JR Z, @namei_parent__L11b-$
+  LD L, B
+  LD H, 0
+  ADD HL, DE
+  LD A, (HL)
+  OR A
+  JR Z, @namei_parent__L6-$
+  LD L, (IX+0)
+  LD H, (IX+1)
+  LD E, (IX+4)
+  LD D, (IX+5)
+  CALL @dir_find
+  LD A, H
+  OR L
+  JR Z, @namei_parent__L14-$
+  CALL @inode
+  LD (IX+0), L
+  LD (IX+1), H
+  JR @namei_parent__L15-$
+@namei_parent__L14:
+  LD HL, 0
+  JR @namei_parent__ret-$
+@namei_parent__L15:
+@namei_parent__L5:
+  INC (IX+9)
+@namei_parent__L4:
+  LD A, (IX+6)
+  CP (IX+9)
+  JP NC, @namei_parent__L4b
+@namei_parent__L6:
+  LD L, (IX+0)
+  LD H, (IX+1)
+  CALL @inode_of
+@namei_parent__ret:
+  LD IX, 0x10
+  ADD IX, SP
+  LD SP, IX
+  POP IX                  ; Restore the frame ptr of the caller
+  RET
+
+;;
+;; func namei(struct Inode* dir, const uint8_t* path) -> uint16_t;
+;;   arg 1 dir -- reg HL
+;;   arg 2 path -- reg DE
 ;;   ret -- reg HL
 @namei:
   PUSH IX                 ; Save the frame ptr of the caller
-  LD IX, 0xFFF3           ; Reserve 13 byte(s) for the frame
+  LD IX, 0xFFE8           ; Reserve 24 byte(s) for the frame
   ADD IX, SP
   LD SP, IX
   LD (IX+0), L
@@ -1208,32 +1374,56 @@ ZZ_BSS EQU ZZ_DATA+1
   LD HL, 0
   JP @namei__ret
 @namei__L0:
-  LD L, (IX+2)
-  LD H, (IX+3)
-  LD A, (HL)
-  CP 0x2F
-  JR Z, @namei__L1-$
-  XOR A
-  JR @namei__L2-$
+  PUSH IX
+  POP HL
+  LD DE, 5
+  ADD HL, DE
+  LD B, H
+  LD C, L
+  LD L, (IX+0)
+  LD H, (IX+1)
+  LD E, (IX+2)
+  LD D, (IX+3)
+  CALL @namei_parent
+  LD (IX+20), L
+  LD (IX+21), H
+  LD A, H
+  OR L
+  JR NZ, @namei__L1-$
+  LD HL, 0
+  JR @namei__ret-$
 @namei__L1:
-  LD A, 1
+  PUSH IX
+  POP HL
+  LD DE, 5
+  ADD HL, DE
+  CALL @STRLEN
+  LD A, H
+  OR L
+  JR NZ, @namei__L2-$
+  LD L, (IX+20)
+  LD H, (IX+21)
+  JR @namei__ret-$
 @namei__L2:
-  LD L, A
-  LD H, 0
-  LD (IX+5), A
-  LD (IX+6), H
+  LD L, (IX+20)
+  LD H, (IX+21)
+  CALL @inode
+  PUSH HL
+  PUSH IX
+  POP HL
+  LD DE, 5
+  ADD HL, DE
+  LD D, H
+  LD E, L
+  POP HL
+  CALL @dir_find
+  LD (IX+22), L
+  LD (IX+23), H
   LD A, H
   OR L
   JR Z, @namei__L3-$
-  LD HL, 1
-  CALL @inode
-  LD (IX+0), L
-  LD (IX+1), H
-@namei__L3:
-  LD L, (IX+5)
-  LD (IX+7), L
-  JP @namei__L4
-@namei__L4b:
+  LD A, (IX+4)
+  DEC A
   LD L, A
   LD H, 0
   LD E, (IX+2)
@@ -1241,101 +1431,34 @@ ZZ_BSS EQU ZZ_DATA+1
   ADD HL, DE
   LD A, (HL)
   CP 0x2F
-  JP NZ, @namei__L5
-  LD L, (IX+0)
-  LD H, (IX+1)
+  JR NZ, @namei__L4-$
+  LD L, (IX+22)
+  LD H, (IX+23)
+  CALL @inode
   CALL @is_dir
   OR A
-  JR NZ, @namei__L8-$
-  LD HL, 5
-  JP @namei__ret
-@namei__L8:
-  LD A, (IX+7)
-  LD L, A
-  LD H, 0
-  LD E, (IX+5)
-  LD D, (IX+6)
-  OR A
-  SBC HL, DE
-  LD (IX+8), L
-  LD H, 0
-  INC HL
-  CALL _MALLOC
-  LD (IX+9), L
-  LD (IX+10), H
-  LD L, (IX+2)
-  LD H, (IX+3)
-  LD E, (IX+5)
-  LD D, (IX+6)
-  ADD HL, DE
-  PUSH HL
-  LD L, (IX+8)
-  LD H, 0
-  LD B, H
-  LD C, L
-  POP DE
-  LD L, (IX+9)
-  LD H, (IX+10)
-  CALL @MEMCPY
-  LD L, (IX+8)
-  LD H, 0
-  LD E, (IX+9)
-  LD D, (IX+10)
-  ADD HL, DE
-  LD (HL), 0
-  LD L, (IX+9)
-  LD H, (IX+10)
-  RST 0x18
-  LD L, (IX+0)
-  LD H, (IX+1)
-  LD E, (IX+9)
-  LD D, (IX+10)
-  CALL @dir_find
-  LD C, L
-  LD B, H
-  LD L, (IX+9)
-  LD H, (IX+10)
-  CALL _FREE
-  LD A, (IX+7)
-  LD H, 0
-  LD (IX+5), A
-  LD (IX+6), H
-  LD L, C
-  LD H, B
-  LD A, B
-  OR C
-  JR NZ, @namei__L9-$
-  LD HL, 0
-  JR @namei__ret-$
-@namei__L9:
-  CALL @inode
-  LD (IX+0), L
-  LD (IX+1), H
-@namei__L5:
-  INC (IX+7)
+  JR Z, @namei__L3-$
 @namei__L4:
-  LD A, (IX+7)
-  CP (IX+4)
-  JP C, @namei__L4b
-  LD HL, 9
+  LD L, (IX+22)
+  LD H, (IX+23)
+  JR @namei__ret-$
+@namei__L3:
+  LD HL, 0
 @namei__ret:
-  LD IX, 0x0D
+  LD IX, 0x18
   ADD IX, SP
   LD SP, IX
   POP IX                  ; Restore the frame ptr of the caller
   RET
 
 ;;
-;; func setup() -> void;
-SETUP:
-  CALL @ZZ_INIT           ; Initialize global variables
+;; func test() -> uint16_t;
+;;   ret -- reg HL
+@test:
   PUSH IX                 ; Save the frame ptr of the caller
-  LD IX, 0xFFFC           ; Reserve 4 byte(s) for the frame
+  LD IX, 0xFFEC           ; Reserve 20 byte(s) for the frame
   ADD IX, SP
   LD SP, IX
-  CALL _LCD_INIT
-  LD HL, _zs2
-  RST 0x18
   LD HL, 0xC008
   LD DE, 0xC200
   LD (HL), E
@@ -1374,17 +1497,19 @@ SETUP:
   LD (HL), D
   CALL @alloc_inode
   CALL @inode
-  LD C, L
-  LD B, H
-  LD (HL), 0
+  LD (IX+2), L
+  LD (IX+3), H
+  LD (HL), 2
+  LD L, (IX+2)
+  LD H, (IX+3)
   INC HL
   INC HL
   LD DE, 0
   LD (HL), E
   INC HL
   LD (HL), D
-  LD L, C
-  LD H, B
+  LD L, (IX+2)
+  LD H, (IX+3)
   LD DE, 0x0E
   ADD HL, DE
   LD DE, 0
@@ -1393,8 +1518,8 @@ SETUP:
   LD (HL), D
   EX DE, HL
   PUSH HL
-  LD L, C
-  LD H, B
+  LD L, (IX+2)
+  LD H, (IX+3)
   LD DE, 0x0C
   ADD HL, DE
   POP DE
@@ -1403,28 +1528,52 @@ SETUP:
   LD (HL), D
   LD L, (IX+0)
   LD H, (IX+1)
-  LD E, C
-  LD D, B
-  LD BC, _zs3
+  LD E, (IX+2)
+  LD D, (IX+3)
+  LD BC, _zs2
   CALL @dir_add
-  LD HL, _test
-  INC (HL)
+  PUSH IX
+  POP HL
+  LD DE, 4
+  ADD HL, DE
+  LD B, H
+  LD C, L
   LD L, (IX+0)
   LD H, (IX+1)
-  LD DE, _zs4
+  LD DE, _zs3
+  CALL @namei_parent
+  LD (IX+19), L
+  LD HL, _zs4
+  RST 0x18
+  PUSH IX
+  POP HL
+  LD DE, 4
+  ADD HL, DE
+  RST 0x18
+  LD L, (IX+0)
+  LD H, (IX+1)
+  LD DE, _zs5
   CALL @namei
-  LD A, L
-  CALL @HEX
-  POP BC
-  POP BC
+  LD IX, 0x14
+  ADD IX, SP
+  LD SP, IX
   POP IX                  ; Restore the frame ptr of the caller
   RET
+
+;;
+;; func setup() -> void;
+SETUP:
+  CALL _LCD_INIT
+  LD HL, _zs6
+  RST 0x18
+  CALL @test
+  LD A, L
+  JP @HEX
 
 ;;
 ;; func main() -> void;
 MAIN:
   IN A, (0)
-  LD (_test), A
   OUT (0), A
   RET
 
@@ -1433,28 +1582,6 @@ MAIN:
 DEFINE MATH_MAXU16
 DEFINE MATH_MINU16
 INCLUDE "../../zazy/lib/MATH.z80"
-;;
-;; proc ZZ_INIT() -> void;
-;;   Allocate the memory of the globals (_MALLOC), zero the .bss, copy the initial values of the globals from ROM to RAM
-@ZZ_INIT:
-  LD HL, 1          ; Bytes that the globals need
-  CALL _MALLOC          ; Reserve them in the heap, nobody else gets this memory
-  LD DE, ZZ_DATA        ; The address that the globals are assembled at
-  OR A                  ; Clear the carry
-  SBC HL, DE            ; _MALLOC must have returned exactly that address (HL = 0 then)
-  JR NZ, @ZZ_INIT_fail-$; It did not: @MINIT was not called before SETUP, or the heap is too small
-  LD HL, ZZ_DATA_IMG
-  LD DE, ZZ_DATA
-  LD BC, 1
-  LDIR
-  RET
-
-@ZZ_INIT_fail:
-  HALT
-  JR @ZZ_INIT_fail-$
-
-ZZ_DATA_IMG:
-  DB 0
 
 ;; String literals
 _zs0:
@@ -1462,8 +1589,12 @@ _zs0:
 _zs1:
   DB "..", 0
 _zs2:
-  DB "test2", 0
-_zs3:
   DB "test", 0
+_zs3:
+  DB "/test2/", 0
 _zs4:
-  DB "/test", 0
+  DB " ==  ", 0
+_zs5:
+  DB "/test/", 0
+_zs6:
+  DB "test2", 0

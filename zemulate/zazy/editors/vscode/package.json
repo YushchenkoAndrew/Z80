@@ -2,7 +2,7 @@
   "name": "zazy",
   "displayName": "zazy - Z80 C-like language",
   "description": "Syntax highlighting (with embedded Z80 asm), completion, go to definition, hover, signature help, outline and diagnostics for the zazy compiler.",
-  "version": "0.3.27",
+  "version": "0.3.28",
   "publisher": "mortis",
   "license": "MIT",
   "engines": {
