@@ -2,7 +2,7 @@ CXX      ?= g++
 CXXFLAGS ?= -std=c++17 -O2 -Wall -Wno-unknown-pragmas
 SRC       = src/Main.cpp
 
-all: zazy libzazy.a tools/z80run tools/z80bench tools/z80call
+all: zazy libzazy.a tools/z80run tools/z80bench tools/z80call tools/costdump
 
 zazy: $(SRC) $(wildcard src/*.h src/*/*.h)
 	$(CXX) $(CXXFLAGS) $(SRC) -o $@
@@ -26,6 +26,10 @@ tools/z80bench: tools/z80bench.cpp tools/z80run.cpp
 tools/z80call: tools/z80call.cpp tools/z80run.cpp
 	$(CXX) $(CXXFLAGS) $< -o $@
 
+# the optimiser's instruction cost model on its own, for tests/costmodel.py
+tools/costdump: tools/costdump.cpp src/Codegen/Opt.h src/Codegen/Ins.h
+	$(CXX) $(CXXFLAGS) $< -o $@
+
 # ZAZY_ASM=/path/to/your/assembler make test      (called as: ASM in.z80 out.bin out.sym)
 test: all tests/embed
 	./tests/embed .
@@ -43,6 +47,12 @@ test: all tests/embed
 	python3 tests/regvar.py
 	python3 tests/volatile.py
 	python3 tests/features.py
+	python3 tests/report.py
+	python3 tests/costmodel.py
+	python3 tests/costweight.py
+	python3 tests/costloops.py
+	python3 tests/interact.py --check
+	python3 tests/timing.py
 	python3 tests/clobber.py
 	python3 tests/regalloc.py
 	python3 tests/loops.py

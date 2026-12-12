@@ -761,6 +761,13 @@ private:
     flush();
     cost += below ? (w == 1 ? 4 : 8) : 0;
     cost += negTop ? (w == 1 ? 8 : 24) : 0;
+    if (Report::on() && fn) {
+      Report::Event e; e.cat = "arith"; e.subject = "x * " + std::to_string(k) + " (" + std::to_string(8 * w) + " bit)";
+      e.status = cost > (w == 1 ? 200 : 300) ? "REJECTED" : "APPLIED";
+      e.reason = std::string("shift / add chain of ") + std::to_string(shifts) + " shifts and " + std::to_string(below + 1) + " terms is about " + std::to_string(cost) + " T by this decision's own table (not Opt::tstates); " +
+                 (cost > (w == 1 ? 200 : 300) ? "the runtime routine (" + std::string(w == 1 ? "about 205" : "up to 550") + " T) is used" : "cheaper than the runtime routine (" + std::string(w == 1 ? "about 205" : "up to 550") + " T, threshold " + (w == 1 ? "200" : "300") + ")");
+      Report::event(fn->label, e);
+    }
     if (cost > (w == 1 ? 200 : 300)) return false;
 
     if (below) { if (w == 1) I("LD", "D", "A"); else { I("LD", "D", "H"); I("LD", "E", "L"); } }
@@ -1553,22 +1560,30 @@ private:
   //     SUB min ; CP range ; JP NC,default ; ADD A,A ; LD E,A ; LD D,0 ; LD HL,table ; ADD HL,DE ; LD E,(HL) ; INC HL ; LD D,(HL) ; EX DE,HL ; JP (HL)
   // about 88 T-states and 20 + 2 * range bytes, whichever case it is; the chain costs about 16 per compare (23 for 16 bits). Holes in the range jump to `default`.
   // A 16 bit value is first made an index in A: HL - min must have a zero high byte (`LD A,H ; OR A ; JP NZ,default`, or a 16 bit SUB / SBC), which is right for signed and unsigned alike.
+  std::string swNote;                                              // --opt-report: why the last switch strategy was (not) taken
   bool switchTable(const std::vector<Stmt::Case*>& cs, int w, bool sg, const std::string& deflt) {
     const int lv = lvl();
     const int N = (int)cs.size();
-    if (lv < 1 || N < 4) return false;
+    if (lv < 1 || N < 4) { swNote = lv < 1 ? "jump tables need -O1" : "jump table needs at least 4 cases"; return false; }
     const int mask = w == 1 ? 0xFF : 0xFFFF;
     std::vector<std::pair<int, Stmt::Case*>> k;                    // value in the order the type compares them (signed: as a negative number)
     for (auto* c : cs) { int v = c->cv & mask; k.push_back({sg ? (w == 1 ? (int)(int8_t)v : (int)(int16_t)v) : v, c}); }
     std::sort(k.begin(), k.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     const int lo = k.front().first, R = k.back().first - lo + 1;
-    if (R > 128) return false;
+    if (R > 128) { swNote = "the values span " + std::to_string(R) + " (> 128): a table would be mostly empty"; return false; }
     const bool wide = w == 2;
     const int tableBytes = 20 + 2 * R + (wide ? ((lo & 0xFFFF) ? 11 : 6) : ((lo & 0xFF) ? 0 : -2));
     bool use;
     if (lv >= 3) use = N >= (wide ? 8 : 9) && R <= 3 * N;         // speed: the chain averages 8 * N + 16 T-states (12 * N + 24 for 16 bits), the table 88 (about 120)
     else if (lv == 2) use = N >= (wide ? 10 : 12) && R <= 2 * N;
     else use = tableBytes < (wide ? 10 : 4) * N;                  // -O1: only when it is smaller than the chain
+    if (Report::on()) {
+      const std::string sh = std::to_string(N) + " cases over a range of " + std::to_string(R);
+      swNote = (use ? "jump table (" + std::to_string(tableBytes) + " B of code and table): " : "no jump table: ") + sh +
+               (lv >= 3 ? std::string(use ? "" : " (at -O3 a table needs ") + (use ? "" : std::to_string(wide ? 8 : 9) + "+ cases and a range of at most 3 x cases)") :
+                lv == 2 ? std::string(use ? "" : " (at -O2 a table needs ") + (use ? "" : std::to_string(wide ? 10 : 12) + "+ cases and a range of at most 2 x cases)") :
+                          std::string(use ? "" : " (at -O1 a table is used only when it is smaller than the compare chain)"));
+    }
     if (!use) return false;
     const std::string tbl = newL("tab");
     if (wide) {
@@ -1619,7 +1634,7 @@ private:
 
   bool switchSearch(const std::vector<Stmt::Case*>& cs, bool sg, const std::string& deflt) {
     const int lv = lvl(), N = (int)cs.size();
-    if (lv < 2 || N < (lv >= 3 ? 8 : 12)) return false;
+    if (lv < 2 || N < (lv >= 3 ? 8 : 12)) { if (Report::on()) swNote += std::string("; no binary search: ") + (lv < 2 ? "needs -O2" : std::to_string(N) + " cases, it needs " + (lv >= 3 ? "8" : "12")); return false; }
     std::vector<std::pair<int, Stmt::Case*>> k;
     for (auto* c : cs) k.push_back({(c->cv + (sg ? 0x80 : 0)) & 0xFF, c});
     std::sort(k.begin(), k.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
@@ -1640,9 +1655,18 @@ private:
       caseLabel[c] = lbl;
       if (c->isDefault) deflt = lbl; else plain.push_back(c);
     }
-    if ((w == 1 || w == 2) && switchTable(plain, w, t->isSigned(), deflt)) {}
-    else if (w == 1 && switchSearch(plain, t->isSigned(), deflt)) {}
+    swNote.clear();
+    const auto swRep = [&](const char* how) {
+      if (!Report::on() || !fn) return;
+      Report::Event e; e.cat = "switch"; e.status = "APPLIED"; e.subject = std::to_string(plain.size()) + " case" + (plain.size() == 1 ? "" : "s") + ": " + how;
+      e.reason = swNote.empty() ? "threshold rule (no cost estimate is made for switch strategies)" : swNote + " (threshold rule, no cost estimate is made)";
+      e.at = Diag::at(sw->tok ? sw->tok->line : 0);
+      Report::event(fn->label, e);
+    };
+    if ((w == 1 || w == 2) && switchTable(plain, w, t->isSigned(), deflt)) swRep("jump table");
+    else if (w == 1 && switchSearch(plain, t->isSigned(), deflt)) swRep("binary search");
     else {
+      swRep("compare chain");
       for (auto* c : plain) {
         const std::string& lbl = caseLabel.at(c);
         if (w == 1) { I("CP", n8(c->cv)); J("Z", lbl); }
@@ -1719,7 +1743,7 @@ private:
   // optimised) code, the optimiser folds the constant through it. The generic function stays. A copy is made when the weighted T-states it saves
   // (loops count x8) outweigh its size, a call in a loop pays more attention than one outside.
   struct CloneSrc { std::vector<Ins> pre; int level = 0; Opt::M back = 0; bool framed = false; int T = 0, B = 0; };
-  struct CloneRes { std::vector<Ins> code; std::string label, name; int T = 0, B = 0; uint32_t clob = 0; bool ok = false, emitted = false; FuncInfo* fn = nullptr; };
+  struct CloneRes { std::vector<Ins> code; std::string label, name; int T = 0, B = 0; uint32_t clob = 0; bool ok = false, emitted = false; FuncInfo* fn = nullptr; std::string why; };
   std::map<FuncInfo*, CloneSrc> cloneSrc;
  public:
   std::map<std::string, std::pair<int, int>> fnCost;      // function label -> weighted T-states, bytes of its final code
@@ -1730,19 +1754,7 @@ private:
   std::deque<FuncInfo> cloneInfos;                         // one per copy, for --map
   struct CloneOut { FuncInfo* fi; std::string text; uint32_t bytes; bool approx; };
 
-  static int weightedT(const std::vector<Ins>& v, int* bytes) {
-    const int n = (int)v.size();
-    std::vector<int> depth(n, 0);
-    std::map<std::string, int> at;
-    for (int i = 0; i < n; i++) if (v[i].kind == Ins::LABEL) at[v[i].op] = i;
-    std::map<int, int> loopEnd;                                    // loop head -> its last back edge: two jumps back to one label are one loop, not two nested ones
-    for (int j = 0; j < n; j++) if (v[j].kind == Ins::BRANCH && !v[j].b.empty()) { auto it = at.find(v[j].b); if (it != at.end() && it->second <= j) { int& e = loopEnd[it->second]; e = std::max(e, j); } }
-    for (auto& l : loopEnd) for (int k = l.first; k <= l.second; k++) depth[k]++;
-    long t = 0; int b = 0;
-    for (int i = 0; i < n; i++) { int w = 1; for (int d = 0; d < std::min(depth[i], 2); d++) w *= 8; t += (long)Opt::tstates(v[i]) * w; b += Opt::bytesOf(v[i]); }
-    if (bytes) *bytes = b;
-    return (int)std::min<long>(t, 1000000);
-  }
+  static int weightedT(const std::vector<Ins>& v, int* bytes) { return Opt::weighted(v, bytes); }
   static int siteWeight(const std::vector<Ins>& v, size_t i) {
     std::map<std::string, size_t> at;
     for (size_t k = 0; k < v.size(); k++) if (v[k].kind == Ins::LABEL) at[v[k].op] = k;
@@ -1803,15 +1815,15 @@ private:
     if (it != cloneCache.end()) return &it->second;
     CloneRes& res = cloneCache[key];
     const CloneSrc& cs = cloneSrc[F];
-    if (cloneCount[F] >= 4) return &res;
+    if (cloneCount[F] >= 4) { res.why = "'" + F->name + "' already has 4 copies"; return &res; }
     std::vector<Ins> cl = cs.pre;
     const std::string label = F->label + "_c" + std::to_string(cloneCount[F] + 1);
-    if (funcByLabel.count(label)) return &res;
+    if (funcByLabel.count(label)) { res.why = "the label " + label + " is already used"; return &res; }
     std::map<std::string, std::string> rn;
     for (auto& c : cl) if (c.kind == Ins::LABEL) {
       if (c.op == F->label) rn[c.op] = label;
       else if (c.op.compare(0, F->label.size() + 2, F->label + "__") == 0) rn[c.op] = label + c.op.substr(F->label.size());
-      else return &res;
+      else { res.why = "'" + F->name + "' has a label of its own that cannot be renamed for a copy"; return &res; }
     }
     for (auto& c : cl) {
       if (c.kind == Ins::LABEL) c.op = rn[c.op];
@@ -1859,15 +1871,26 @@ private:
       }
       if (consts.empty()) continue;
       CloneRes* r = makeClone(F, consts);
-      if (r->label.empty()) continue;
+      std::string what;
+      if (Report::on()) { for (auto& k : consts) what += (what.empty() ? "" : ", ") + k.first + "=" + k.second; what = "call to " + F->name + " with " + what; }
+      auto rep = [&](const char* status, const std::string& why, bool cost, long dT, long dB) {
+        if (!Report::on()) return;
+        Report::Event e; e.cat = "clone"; e.status = status; e.subject = what; e.reason = why; e.cost = cost; e.dT = (int)dT; e.dB = (int)dB;
+        e.how = cost ? "generic function minus the copy, x the weight of the call site" : "";
+        Report::event(fn->label, e);
+      };
+      if (r->label.empty()) { rep("SKIPPED", r->why.empty() ? "no copy can be made" : r->why, false, 0, 0); continue; }
       const CloneSrc& cs = sit->second;
       const int saved = cs.T - r->T;
+      const int sw = siteWeight(code, i);
       if (!r->ok) {
         // worth it? the saving per call, weighted by the loops around this call and inside the function, against the bytes of the copy
-        if (saved < 12 || r->B > cs.B + 2) continue;
-        if ((long)saved * siteWeight(code, i) < 6L * r->B) continue;
+        if (saved < 12) { rep("REJECTED", "the copy saves " + std::to_string(saved) + " T per call, less than the 12 T it needs to be worth a copy", true, -(long)saved * sw, 0); continue; }
+        if (r->B > cs.B + 2) { rep("REJECTED", "the copy (" + std::to_string(r->B) + " B) is larger than the generic function (" + std::to_string(cs.B) + " B)", true, -(long)saved * sw, r->B); continue; }
+        if ((long)saved * sw < 6L * r->B) { rep("REJECTED", "saving " + std::to_string(saved) + " T x call site weight " + std::to_string(sw) + " is less than 6 x the copy's " + std::to_string(r->B) + " B", true, -(long)saved * sw, r->B); continue; }
         r->ok = true; cloneCount[F]++;
-      }
+        rep("APPLIED", "new copy " + r->label + ": saving " + std::to_string(saved) + " T per call x call site weight " + std::to_string(sw) + " pays for " + std::to_string(r->B) + " B", true, -(long)saved * sw, r->B);
+      } else rep("APPLIED", "calls the existing copy " + r->label + " (" + std::to_string(saved) + " T less per call, call site weight " + std::to_string(sw) + ")", true, -(long)saved * sw, 0);
       c.a = r->label;
       if (c.usesKnown) c.uses &= ~cm;
       c.clob = r->clob; c.clobKnown = true;
@@ -1889,9 +1912,28 @@ private:
     return 0;
   }
 
+  // --opt-report: what a step did to the cost of the function (the weighted cost model before and after), recorded as a clean-up pass
+  template <class F> void measured(bool rep, const char* name, F f) {
+    if (!rep) { f(); return; }
+    int b0 = 0, b1 = 0;
+    const int t0 = Opt::weighted(code, &b0);
+    f();
+    const int t1 = Opt::weighted(code, &b1);
+    if (t1 != t0 || b1 != b0) { Report::st().attribute = true; Report::pass(name, (long)t1 - t0, (long)b1 - b0); Report::st().attribute = false; }
+  }
+
   void flushCode() {
-    peephole(code);
+    Timing::Scope timeFlush("clean-up of a function");
+    { Timing::Scope t("peephole"); peephole(code); }
     const int runLevel = std::max(fnLvl(), maxStmtLvl);              // the clean-up works on the whole function: the highest level in it
+    const bool rep = Report::on() && fn && fn->decl && !fn->label.empty();
+    if (rep) {                                                       // --opt-report: the function as the code generator made it, before the clean-up passes
+      Report::Fn& r = Report::fnOf(fn->label);
+      r.name = fn->name; r.level = runLevel; r.at = Diag::at(fn->decl->tok ? fn->decl->tok->line : 0); r.measured = true;
+      r.origT = Opt::weighted(code, &r.origB); r.origT1 = Opt::weighted(code, nullptr, true);
+      r.frame0 = fn->frame;
+      Report::st().curFn = fn->label;
+    }
     if (runLevel >= 1) resolveClobbers();
     noteCloneSource(runLevel);
     if (runLevel >= 1) {
@@ -1901,14 +1943,24 @@ private:
       if (fn && fn->ret && fn->ret->isVoid()) back = 0;
       else if (fn && fn->ret && fn->ret->isScalar() && fn->ret->width() == 1) back = Opt::rA;
       else if (fn && fn->ret && fn->ret->isScalar() && fn->ret->width() == 2) back = Opt::rH | Opt::rL;
+      Report::st().attribute = rep;
       Opt::run(code, runLevel, fnLvl(), own ? Opt::REG8 : back, fn && fn->frame > 0 && !fn->isNaked && !fn->isInterrupt);
-      peephole(code);
+      Report::st().attribute = false;
+      measured(rep, "peephole", [&] { Timing::Scope t("peephole"); peephole(code); });
     }
-    if (runLevel >= 3) cloneCalls(runLevel);
-    if (runLevel >= 3) tailCalls();
+    if (runLevel >= 3) measured(rep, "constant-argument copies", [&] { Timing::Scope t("constant-argument copies"); cloneCalls(runLevel); });
+    if (runLevel >= 3) measured(rep, "tail calls", [&] { Timing::Scope t("tail calls"); tailCalls(); });
     recordCloneSource();
-    if (fn) { int b = 0; const int t = weightedT(code, &b); fnCost[fn->label] = {t, b}; }       // what the function costs (loop weighted T-states, bytes): Compile compares builds with and without a promotion
+    if (fn) { Timing::Scope t("cost model"); int b = 0; const int tt = weightedT(code, &b); fnCost[fn->label] = {tt, b}; }       // what the function costs (loop weighted T-states, bytes): Compile compares builds with and without a promotion
     if (fn && !fn->isNaked && !fn->isInterrupt && fn->frame > 0) fn->frame = actualFrame(code);          // --map: the frame the optimiser left (none when every slot moved to a register)
+    if (rep) {
+      Report::Fn& r = Report::fnOf(fn->label);
+      r.finT = Opt::weighted(code, &r.finB); r.finT1 = Opt::weighted(code, nullptr, true); r.frame = fn->frame;
+      for (auto& c : code) if (c.kind == Ins::NORMAL && (c.a.compare(0, 3, "(IX") == 0 || c.b.compare(0, 3, "(IX") == 0)) r.slots++;
+      Report::st().curFn.clear();
+      auto& ord = Report::st().cur->order;
+      if (std::find(ord.begin(), ord.end(), fn->label) == ord.end()) ord.push_back(fn->label);
+    }
     if (fn) {                                                         // what callers may rely on: B C D E H L that this code never writes survive the call
       fn->clobber = Opt::REG8 | Opt::IYB; fn->clobKnown = false;
       if (runLevel >= 1 && !fnShadow && !fn->isNaked && !fn->isInterrupt && !(fn->decl && fn->decl->bind.bound)) { fn->clobber = Opt::written(code); fn->clobKnown = true; }
@@ -1919,6 +1971,7 @@ private:
       c.b.erase(std::remove(c.b.begin(), c.b.end(), '~'), c.b.end());
       undocumented(c);
     }
+    Timing::Scope timeEmit("relax and text");
     relax(code);
     for (auto& c : code) {
       out += insText(c) + "\n";
@@ -2651,6 +2704,7 @@ inline std::string Codegen::generate(std::vector<stmt_t>& prog, const std::vecto
       if (auto* f = as<Decl::Func>(st.get())) if (f->body && f->info && live.count(f->info)) visit(f);
     for (auto* f : order) {
       out.clear();
+      Timing::Scope timeFn("functions");
       emitFunc(f);
       fnText[f] = out; fnSize[f] = {fnBytes, fnApprox};
     }

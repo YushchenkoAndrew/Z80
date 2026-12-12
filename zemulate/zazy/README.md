@@ -356,6 +356,39 @@ from [MDLZ80Optimizer](https://github.com/santiontanon/mdlz80optimizer) by Santi
 `pbo-patterns.txt` was the checklist for what a Z80 peephole optimiser should know. zazy re-implements the relevant rules
 natively on its own instruction list, it does not use MDL's code or pattern files.
 
+### Why did the compiler generate this? (`--opt-report`, `--time-report`)
+
+```
+zazy -O3 prog.zz -o prog.z80 --opt-report report.txt        # FILE - = stderr (stdout carries the asm with -o -)
+         --opt-report-fn NAME        only that function (repeatable)
+         --opt-report-only CATS      inline promote walk block eqloop switch arith clone passes builds
+         --spec all | none | F=MASK  no profitability builds, force the speculative transformations (see below)
+         --time-report FILE          where the compile time goes
+```
+
+The report is off by default; with it on the asm is the same (tests/report.py compares every test at -O0 ... -O3) and it is deterministic. Per function: size
+and T-states before / after the clean-up passes, the stack frame, every decision (inlining, global promotion, pointer walking, LDIR / fill idioms,
+equality loops, switch strategy, multiplication by a constant, constant-argument copies) as APPLIED / REJECTED / SKIPPED with its reason and, where there
+is one, the estimated T and byte difference, then what every clean-up pass saved (`value tracking`, `rewrite rules`, ..., each measured when it fired), and the
+profitability builds. Where the compiler has no reliable cost or reason the report says "not measured at this decision" and does not make one up.
+All the numbers are the cost model's, never a measured run time.
+
+**The cost model.** Four numbers are kept apart: static size, the T-states of one execution, the loop weighted T-states (what the optimiser compares: x8 per loop
+level, two levels at most, a loop is a label with a later jump back to it, several jumps back are one loop) and the T-states measured on the emulator. `tests/costmodel.py`
+checks every one of 186 instruction forms against the assembler's bytes, the emulator's T-states and the Zilog manual; `tests/costweight.py` pins the loop
+weights; `tests/costloops.py` compares the estimate with the emulator for forced transformations over loop shapes and trip counts. The known inaccuracies (x8 is not a trip
+count, the third nesting level counts as the second, a call's body is not in the loop around it, LDIR counts one iteration, branches are costed before `relax()`)
+are listed with their evidence in `tests/costmodel.md`.
+
+**Profitability.** At -O3 a function with speculative transformations (global promotion, pointer walking) is built with all of them, none, each alone (2 to 4 of them) and then,
+from the best of those, with one transformation switched at a time while that is cheaper (4 rounds at most, functions with up to 8 of them; larger ones: all / none only).
+Every mask is built once, and the program with the winning masks is not built again if one of the builds had it. Functions are taken as independent of each other. `tests/interact.py`
+builds every mask of generated multi-loop functions: the old search (all / none / singles) missed the best combination in about half of them, this one ends on the best by estimate in
+92 % (exhaustive search: 100 %, 1.7 times the builds) and on the emulator the result is about 9 % faster on those functions. `--spec F=MASK` (bit i = the i-th transformation of F, shown in the report) forces masks.
+
+**Compile time.** `--time-report` prints inclusive times per phase (preprocess, parse, semantic, codegen, every optimiser pass, the cost model, text emission). Most of it is the clean-up
+passes (each makes one rewrite and rescans: about quadratic in the size of a function); the cost model and the search bookkeeping are about 1 %. `tests/timing.py` checks the report and the build counts.
+
 ## Memory report (`--map FILE`)
 
 `zazy --map prog.map -O2 prog.zz` writes (`--map -` prints) what the program takes, without opening the `.sym`:
@@ -534,6 +567,7 @@ ZAZY_ASM=/path/to/your/assembler make test      # default: the harness used whil
 * `tests/volatile.py` - every access of a `volatile` object is in the code, in order, at `-O0` ... `-O3`, while the same accesses of a plain object are optimised. `tests/features.py` - what `inline`, `static`, `#pragma used`, `union`, designated initializers, bit-fields and `--map` write or refuse. `tests/mapcheck.py` - the offsets of `--map` against the symbols of the assembler, on every program of `tests/cases`. `tests/cases/33..39` run the features (`{expr}` in asm, register indexing, multi-declaration `for`, union / designated, bit-fields, shadow registers, `inline` against the same program without the keyword).
 * `tests/forward.py` - values are tracked across forward branches (`if (size == 0) return 0; return size;` compiles to `LD A,H / OR L / RET NZ / LD HL,0 / RET`, no frame, no copy).
 * `tests/clobber.py`, `tests/regalloc.py`, `tests/loops.py`, `tests/cmp16.py`, `tests/switch.py`, `tests/autoinline.py`, `tests/promote.py`, `tests/clone.py` - the clobber analysis, pair allocation, loop passes (pointer walks, `DJNZ`, `LDIR` / fill idioms and what must be left alone), the 16 bit compare over every input, jump tables / binary search and leaf expansion; each program must print what `-O0` prints. `tests/fuzzclob.py`, `tests/fuzzcall.py`, `tests/fuzzptr.py`, `tests/fuzzclone.py` are random programs aimed at those passes.
+* `tests/report.py` - `--opt-report`: asm unchanged, deterministic, the decisions (applied / rejected / skipped with reasons) and that the pass deltas add up. `tests/costmodel.py`, `tests/costweight.py`, `tests/costloops.py` (`--table`, `--sweep`), `tests/interact.py` (`--check`, `--random N`), `tests/timing.py` - see "Why did the compiler generate this?".
 * `tests/regions.py` - footprint and speed of `tests/regions/demo.zz` as `-O0` ... `-O3` and as a mixed build with `#pragma optimize`; the output must be identical.
 * `tests/opt.py [--table]` - every case at `-O0` / `-O1` / `-O2` / `-O3` must print the same, dead function removal and `#pragma used` (`tests/opt/*.zz`), a sweep of `if` bodies across the `JR` limit; `tests/run.py -O1|-O2` and `tests/fuzz.py -O1|-O2` run the normal suites optimised.
 * `tests/bench.py` - cycle table of every math routine (`tools/z80bench`: T-states, min / avg / max, results checked against C).

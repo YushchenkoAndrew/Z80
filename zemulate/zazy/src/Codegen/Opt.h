@@ -1300,24 +1300,35 @@ inline bool touchesB(const Ins& c, bool& rd, bool& wr) {
 }
 
 // ---------------------------------------------------------------------------------------------- cost model
-/** T-states of one instruction as the loops see it (a conditional jump counts as taken half of the time); the unknown ones count 10. */
+/** T-states of one instruction as the loops see it. Exact for everything with one timing (tests/costmodel.py checks every form the compiler writes
+ *  against the emulator and the Zilog manual). Two kinds are counted by a rule, because the real cost depends on what runs:
+ *    a conditional jump / call / return counts as taken half of the time: (taken + not taken + 1) / 2, so JR cc = 10 (12 / 7), DJNZ = 11 (13 / 8),
+ *      RET cc = 8 (11 / 5), CALL cc = 14 (17 / 10); JP cc has one timing (10);
+ *    a repeating block instruction (LDIR, LDDR, CPIR, ...) counts ONE iteration, 21: a run of n bytes really costs 21 n - 5.
+ *  A branch is costed as the short JR form (12 unconditional): the long form (JP, 10) is only chosen later, when the addresses are known.
+ *  The ones it does not know count 10 (RAW text counts 10 too). */
 inline int tstates(const Ins& c) {
   if (c.kind == Ins::LABEL) return 0;
   if (c.kind == Ins::BRANCH) return c.op == "DJNZ" ? 11 : c.a.empty() ? 12 : 10;
   if (c.kind == Ins::RAW) return 10;
   const std::string &o = c.op, &a = c.a, &b = c.b;
   auto is16 = [](const std::string& x) { return x == "BC" || x == "DE" || x == "HL" || x == "SP" || x == "IX" || x == "IY"; };
+  auto isX = [](const std::string& x) { return x == "IX" || x == "IY"; };
   auto ind = [](const std::string& x) { return x == "(HL)"; };
   auto idx = [](const std::string& x) { return InsUtil::isIdx(x); };
+  auto half = [](const std::string& x) { return InsUtil::isHalf(x); };
   auto absm = [](const std::string& x) { return InsUtil::isMem(x) && !InsUtil::isRegInd(x) && !InsUtil::isIdx(x); };
   if (o == "LD") {
     if (is16(a)) {
       if (a == "SP" && (b == "HL" || b == "IX" || b == "IY")) return b == "HL" ? 6 : 10;
       if (absm(b)) return a == "HL" ? 16 : 20;
-      return a == "IX" || a == "IY" ? 14 : 10;
+      return isX(a) ? 14 : 10;
     }
     if (is16(b) && absm(a)) return b == "HL" ? 16 : 20;
     if (idx(a) || idx(b)) return 19;
+    if (half(a) || half(b)) return a == "IXL" || a == "IXH" || a == "IYL" || a == "IYH" ? (InsUtil::isReg8(b) || half(b) ? 8 : 11) : 8;     // LD IYL,A 8 / LD IYL,n 11 / LD A,IYL 8
+    if (a == "A" && (b == "I" || b == "R")) return 9;
+    if ((a == "I" || a == "R") && b == "A") return 9;
     if (a == "A" && (b == "(BC)" || b == "(DE)")) return 7;
     if (b == "A" && (a == "(BC)" || a == "(DE)")) return 7;
     if (absm(a) || absm(b)) return 13;
@@ -1326,24 +1337,33 @@ inline int tstates(const Ins& c) {
     if (InsUtil::isReg8(b)) return 4;
     return 7;
   }
-  if (o == "INC" || o == "DEC") return is16(a) ? 6 : ind(a) ? 11 : idx(a) ? 23 : 4;
+  if (o == "INC" || o == "DEC") return isX(a) ? 10 : is16(a) ? 6 : half(a) ? 8 : ind(a) ? 11 : idx(a) ? 23 : 4;
   if (o == "ADD" || o == "ADC" || o == "SBC") {
-    if (a == "HL" || a == "IX" || a == "IY") return o == "ADD" ? 11 : 15;
-    return InsUtil::isReg8(b) ? 4 : ind(b) ? 7 : idx(b) ? 19 : 7;
+    if (a == "HL") return o == "ADD" ? 11 : 15;
+    if (isX(a)) return 15;                                                                            // ADD IX,rr
+    return InsUtil::isReg8(b) ? 4 : ind(b) ? 7 : idx(b) ? 19 : half(b) ? 8 : 7;
   }
   if (o == "SUB" || o == "AND" || o == "OR" || o == "XOR" || o == "CP") {
     const std::string& x = a;
-    return InsUtil::isReg8(x) ? 4 : ind(x) ? 7 : idx(x) ? 19 : 7;
+    return InsUtil::isReg8(x) ? 4 : ind(x) ? 7 : idx(x) ? 19 : half(x) ? 8 : 7;
   }
-  if (o == "EX") return a == "DE" ? 4 : 19;
-  if (o == "PUSH") return 11;
-  if (o == "POP") return 10;
-  if (o == "CALL") return 17;
+  if (o == "EX") return a == "DE" || a == "AF" ? 4 : isX(b) ? 23 : 19;                                // EX DE,HL / EX AF,AF' 4, EX (SP),HL 19, EX (SP),IX 23
+  if (o == "PUSH") return isX(a) ? 15 : 11;
+  if (o == "POP") return isX(a) ? 14 : 10;
+  if (o == "CALL") return b.empty() ? 17 : 14;                                                        // CALL cc: taken half of the time
   if (o == "RET") return a.empty() ? 10 : 8;
+  if (o == "RETI" || o == "RETN") return 14;
   if (o == "RST") return 11;
-  if (o == "JP") return a == "(HL)" ? 4 : 10;
-  if (o == "NEG" || o == "SLA" || o == "SRL" || o == "SRA" || o == "RL" || o == "RR" || o == "RLC" || o == "RRC" || o == "BIT" || o == "SET" || o == "RES") return (ind(a) || ind(b) || idx(a) || idx(b)) ? 15 : 8;
-  if (o == "LDIR" || o == "LDDR") return 21;
+  if (o == "JP") return a == "(HL)" ? 4 : a == "(IX)" || a == "(IY)" ? 8 : 10;
+  if (o == "NEG") return 8;
+  if (o == "SLA" || o == "SRL" || o == "SRA" || o == "RL" || o == "RR" || o == "RLC" || o == "RRC" || o == "SLL") return idx(a) ? 23 : ind(a) ? 15 : 8;
+  if (o == "BIT") return idx(b) ? 20 : ind(b) ? 12 : 8;
+  if (o == "SET" || o == "RES") return idx(b) ? 23 : ind(b) ? 15 : 8;
+  if (o == "RLD" || o == "RRD") return 18;
+  if (o == "LDIR" || o == "LDDR" || o == "CPIR" || o == "CPDR" || o == "INIR" || o == "INDR" || o == "OTIR" || o == "OTDR") return 21;     // one iteration (21 n - 5 for n)
+  if (o == "LDI" || o == "LDD" || o == "CPI" || o == "CPD" || o == "INI" || o == "IND" || o == "OUTI" || o == "OUTD") return 16;
+  if (o == "IN" || o == "OUT") return a == "(C)" || b == "(C)" ? 12 : 11;
+  if (o == "IM") return 8;
   return 4;
 }
 inline int bytesOf(const Ins& c) {
@@ -1352,6 +1372,24 @@ inline int bytesOf(const Ins& c) {
   if (c.kind == Ins::RAW) return 3;
   const int s = InsUtil::size(c.op, c.a, c.b);
   return s < 0 ? 3 : s;
+}
+
+/** The cost of a function body as the optimiser's profitability checks see it: the instruction costs above, added up with the loop weight.
+ *  An instruction inside a loop counts x8, inside two nested loops x64, and deeper no more (there is no trip count analysis). A loop is a
+ *  label that a later branch jumps back to; several jumps back to one label are one loop (the one that reaches furthest). `bytes` gets the size.
+ *  once = true: every instruction counts once (T-states of one straight pass through the code, not of a run). */
+inline int weighted(const std::vector<Ins>& v, int* bytes, bool once = false) {
+  const int n = (int)v.size();
+  std::vector<int> depth(n, 0);
+  std::map<std::string, int> at;
+  for (int i = 0; i < n; i++) if (v[i].kind == Ins::LABEL) at[v[i].op] = i;
+  std::map<int, int> loopEnd;                                    // loop head -> its last back edge: two jumps back to one label are one loop, not two nested ones
+  for (int j = 0; j < n; j++) if (v[j].kind == Ins::BRANCH && !v[j].b.empty()) { auto it = at.find(v[j].b); if (it != at.end() && it->second <= j) { int& e = loopEnd[it->second]; e = std::max(e, j); } }
+  for (auto& l : loopEnd) for (int k = l.first; k <= l.second; k++) depth[k]++;
+  long t = 0; int b = 0;
+  for (int i = 0; i < n; i++) { int w = 1; if (!once) for (int d = 0; d < std::min(depth[i], 2); d++) w *= 8; t += (long)tstates(v[i]) * w; b += bytesOf(v[i]); }
+  if (bytes) *bytes = b;
+  return (int)std::min<long>(t, 1000000);
 }
 
 // ---------------------------------------------------------------------------------------------- a pair that lives in HL while a loop runs
@@ -1912,20 +1950,28 @@ inline M written(const std::vector<Ins>& v) {
 // ---------------------------------------------------------------------------------------------- driver
 inline void run(std::vector<Ins>& v, int level, int fnLevel, M retLive, bool frameOk = false) {
   if (level < 1 || !optimisable(v)) return;
+  Timing::Scope timeRun("optimiser");
+  auto pass = [&](const char* name, auto f) { Timing::Scope t(name); return f(); };
   // every pass makes one rewrite and returns, so a long function needs about one round per rewrite
   const int maxRounds = 64 + 4 * (int)v.size();
+  // --opt-report: which pass changed the cost by how much (measured at the moment the pass fired, so a later pass sees what the earlier ones left)
+  const bool at = Report::on() && Report::st().attribute;
+  int pB = 0, pT = 0;
+  if (at) pT = weighted(v, &pB);
+  auto fired = [&](const char* name) { if (!at) return; int b = 0; const int t = weighted(v, &b); Report::pass(name, (long)t - pT, (long)b - pB); pT = t; pB = b; };
   for (int round = 0; round < maxRounds; round++) {
     bool ch = false;
-    ch |= knownValues(v);
-    ch |= rewrites(v, retLive, level, fnLevel);
-    ch |= deadInstructions(v, retLive);
-    ch |= branches(v);
-    if (frameOk && !ch) ch |= frames(v, retLive);
-    if (level >= 2 && !ch) ch |= djnzLoops(v, fnLevel, retLive);
-    if (level >= 2 && !ch) ch |= pairInHL(v, fnLevel, retLive);
-    if (level >= 3 && !ch) ch |= invertLoops(v, fnLevel, retLive);
+    if (pass("value tracking", [&] { return knownValues(v); })) { ch = true; fired("value tracking"); }
+    if (pass("rewrite rules", [&] { return rewrites(v, retLive, level, fnLevel); })) { ch = true; fired("rewrite rules"); }
+    if (pass("dead instructions", [&] { return deadInstructions(v, retLive); })) { ch = true; fired("dead instructions"); }
+    if (pass("branch clean-up", [&] { return branches(v); })) { ch = true; fired("branch clean-up"); }
+    if (frameOk && !ch && pass("frame slots to registers", [&] { return frames(v, retLive); })) { ch = true; fired("frame slots to registers"); }
+    if (level >= 2 && !ch && pass("DJNZ loops", [&] { return djnzLoops(v, fnLevel, retLive); })) { ch = true; fired("DJNZ loops"); }
+    if (level >= 2 && !ch && pass("pair in HL", [&] { return pairInHL(v, fnLevel, retLive); })) { ch = true; fired("pair in HL"); }
+    if (level >= 3 && !ch && pass("loop inversion", [&] { return invertLoops(v, fnLevel, retLive); })) { ch = true; fired("loop inversion"); }
     if (!ch) break;
-    peephole(v);
+    { Timing::Scope t("peephole"); peephole(v); }
+    if (at) { int b = 0; const int t = weighted(v, &b); if (t != pT || b != pB) { Report::pass("peephole", (long)t - pT, (long)b - pB); pT = t; pB = b; } }
   }
 }
 

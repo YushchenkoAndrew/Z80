@@ -4,6 +4,7 @@
 #include "Symbols.h"
 #include "Parser/Walk.h"
 #include "Utils/Float.h"
+#include "Utils/Report.h"
 
 namespace Zazy {
 
@@ -148,6 +149,17 @@ private:
     const auto& o = Diag::origins();
     const int line = t ? t->line : 0;
     return line >= 1 && line <= (int)o.size() ? o[line - 1].file : std::string();
+  }
+  // where a token came from, for the optimisation report: file:line of the real source
+  std::string atTok(const token_t& t) { return t ? Diag::at(t->line) : std::string(); }
+  bool repQuiet = false;                                       // the promoted loop is looked at a second time (it sits in its new block): the report heard about it already
+  const Statement* promoLoop = nullptr;
+  // one decision of the optimiser, for --opt-report (nothing happens unless the report was asked for)
+  void rep(const char* cat, const char* status, const std::string& subject, const std::string& reason, const token_t& t, int spec = -1) {
+    if (!Report::on() || !fn || repQuiet) return;
+    Report::Event e;
+    e.cat = cat; e.status = status; e.subject = subject; e.reason = reason; e.at = atTok(t); e.spec = spec;
+    Report::event(fn->label, e);
   }
   std::string staticKey(const std::string& n) const { return n + "\x01" + curFile; }
   std::string fileTag(const std::string& file) {
@@ -338,6 +350,7 @@ private:
 
   // -O3: a leaf whose body is one small expression is expanded at the calls (no CALL / RET, no argument shuffling; a constant argument folds into
   // the expression). It stays a function of its own: an address taken, a call from asm, a call at a lower level still find it.
+  std::string autoStatus, autoMsg, autoAt;                      // what autoInline decided, written to the report once the label is known
   void autoInline(Decl::Func* d, FuncInfo* fi) {
     prepareInline(d, fi);
     if (!fi->inlineBody) return;
@@ -346,6 +359,11 @@ private:
       if (dynamic_cast<Expr::Invoke*>(x)) call = true;
       if (!dynamic_cast<Expr::Group*>(x)) nodes++;
     });
+    if (Report::on() && d->name != "main" && d->name != "setup") {
+      autoStatus = (call || nodes > 10 || fi->inlineVoid) ? "REJECTED" : "APPLIED"; autoAt = atTok(d->tok);
+      autoMsg = call ? "the body calls another function" : nodes > 10 ? "the body has " + std::to_string(nodes) + " nodes, the limit is 10" : fi->inlineVoid ? "a void function is not expanded automatically"
+                : "a leaf with a one expression body of " + std::to_string(nodes) + " nodes: calls are expanded at -O3 (it stays a function for addresses and asm)";
+    }
     if (call || nodes > 10 || fi->inlineVoid) { fi->inlineBody = nullptr; fi->inlineParams.clear(); return; }
     fi->inlineAuto = true;
   }
@@ -358,12 +376,14 @@ private:
     Symbol* s = v->globalOnly ? findGlobal(v->name) : lookup(v->name);
     if (!s || s->kind != Symbol::FUNC) return false;
     FuncInfo* f = s->fn;
-    if (!f->inlineBody || inlineDepth >= 6 || c->args.size() != f->inlineParams.size()) return false;
-    if (f->inlineAuto && (fn && fn->decl && fn->decl->optLevel >= 0 ? fn->decl->optLevel : optLevel) < 3) return false;
+    if (!f->inlineBody) return false;
+    const std::string callSub = "call to " + f->name;
+    if (inlineDepth >= 6 || c->args.size() != f->inlineParams.size()) { rep("inline", "SKIPPED", callSub, inlineDepth >= 6 ? "expansions nested 6 deep" : "wrong number of arguments", c->tok); return false; }
+    if (f->inlineAuto && (fn && fn->decl && fn->decl->optLevel >= 0 ? fn->decl->optLevel : optLevel) < 3) { rep("inline", "SKIPPED", callSub, "automatic expansion needs -O3 (mark the function `inline` to expand it at every level)", c->tok); return false; }
     if (f->file != curFile) {                                    // the body is read in the caller's file: a name it takes from a file private static of its own file would not be found there
       bool priv = false;
       Walk::expr(f->inlineBody, [&](Expression* x) { if (auto* bv = dynamic_cast<Expr::Var*>(x)) { auto it = staticFiles.find(bv->name); if (it != staticFiles.end() && it->second.count(f->file)) priv = true; } });
-      if (priv) return false;
+      if (priv) { rep("inline", "SKIPPED", callSub, "its body names a file private static of " + f->file + ", which this file cannot see", c->tok); return false; }
     }
     // an argument that does something (a call, ++) has to be evaluated exactly once and always: it is only replaced when its parameter is
     // used once, outside of && || ?: .  A harmless argument (a constant, a variable ...) may be copied to every use.
@@ -372,7 +392,7 @@ private:
       Clone::uses(f->inlineBody, f->inlineParams[i], n, cond, bad);
       bool effects = Clone::hasEffects(c->args[i]);
       if (!effects) if (auto* av = dynamic_cast<Expr::Var*>(c->args[i].get())) { Symbol* as = lookup(av->name); if (as && Types::isVolatileObj(as->type) && n != 1) effects = true; }
-      if (effects && (n != 1 || cond)) return false;
+      if (effects && (n != 1 || cond)) { rep("inline", "SKIPPED", callSub, "argument " + std::to_string(i + 1) + " has side effects (a call, ++, volatile) and the parameter is used " + (cond ? "conditionally" : std::to_string(n) + " times") + ": it must be evaluated exactly once", c->tok); return false; }
     }
     // a constant argument is folded at its parameter's width, so `x << 4` of the byte 255 would lose its upper bits where the function (a variable x, the result
     // widened to the return type) keeps them: a constant for a parameter narrower than the result is left to the call
@@ -382,7 +402,7 @@ private:
       bool var = false;
       Walk::expr(c->args[i], [&](Expression* x) { if (dynamic_cast<Expr::Var*>(x) || dynamic_cast<Expr::Invoke*>(x) || dynamic_cast<Expr::Index*>(x) || dynamic_cast<Expr::Field*>(x) || dynamic_cast<Expr::Assign*>(x)) var = true; });
       Type* pt = f->type->params[i];
-      if (!var && !bare(i) && f->ret->isScalar() && pt->isScalar() && pt->width() < f->ret->width()) return false;
+      if (!var && !bare(i) && f->ret->isScalar() && pt->isScalar() && pt->width() < f->ret->width()) { rep("inline", "SKIPPED", callSub, "a constant argument folded at the parameter's narrower width could lose bits the function keeps", c->tok); return false; }
     }
     std::map<std::string, size_t> idx;
     for (size_t i = 0; i < f->inlineParams.size(); i++) idx[f->inlineParams[i]] = i;
@@ -398,6 +418,7 @@ private:
     };
     expr_t body = Clone::expr(f->inlineBody, sub, true);
     auto grp = std::make_shared<Expr::Group>(body); grp->tok = c->tok;
+    rep("inline", "APPLIED", callSub, std::string(f->inlineAuto ? "automatic expansion (-O3)" : "declared inline") + ": no CALL / RET, no argument shuffling; the exact saving is not measured at this point", c->tok);
     inlineDepth++;
     try {
       if (f->ret->isVoid()) { auto res = std::make_shared<Expr::Cast>(f->ret, grp); res->tok = c->tok; e = res; expr(e); }
@@ -458,6 +479,11 @@ private:
     } else {
       fi->label = d->name == "main" ? "MAIN" : d->name == "setup" ? "SETUP" : "@" + mangle(d->name) + fi->tag;
       if (d->type->params.size() > 3) fail(d->tok, "'" + d->name + "' has " + std::to_string(d->type->params.size()) + " parameters, at most 3 are passed in registers (pass a struct pointer instead)");
+    }
+    if (!autoStatus.empty()) {
+      Report::Event e; e.cat = "inline"; e.status = autoStatus; e.subject = d->name + " (automatic expansion)"; e.reason = autoMsg; e.at = autoAt;
+      Report::event(fi->label, e);
+      autoStatus.clear();
     }
     checkFloatSlots(d->type->params, d->tok);
     if (d->name == "main" || d->name == "setup") {
@@ -842,8 +868,9 @@ public:
   std::map<std::string, uint32_t> specMask;
   std::map<std::string, int> specCount;
 private:
-  bool specAllowed() {
+  bool specAllowed(int* index = nullptr) {
     const int idx = specCount[fn->label]++;
+    if (index) *index = idx;
     auto mk = specMask.find(fn->label);
     return mk == specMask.end() || idx >= 32 || (mk->second >> idx & 1);
   }
@@ -888,34 +915,62 @@ private:
   }
 
   stmt_t promoteGlobals(stmt_t& s) {
-    if (promoOpaque || !fn) return nullptr;
+    if (promoOpaque || !fn) { if (promoOpaque && fn) rep("promote", "SKIPPED", "every loop", "an interrupt handler makes an indirect call: any global may change under the loop", nullptr); return nullptr; }
     Statement* loop = s.get();
+    struct Quiet { bool& r; bool old; ~Quiet() { r = old; } } quiet{repQuiet, repQuiet};
+    if (loop == promoLoop) repQuiet = true;
     bool ok = true;
+    std::string stop;                                                            // why the loop is left alone (report)
+    auto stopFor = [&](const char* w) { if (stop.empty()) stop = w; };
     std::vector<std::string> order;
     std::set<std::string> seenN, written, declared;
     // a loop with a call, a jump out, a label or asm is left alone; the writes tell what has to be stored back
     Walk::stmt(s, [&](Expression* e) {
-      if (dynamic_cast<Expr::Invoke*>(e)) ok = false;
+      if (dynamic_cast<Expr::Invoke*>(e)) { ok = false; stopFor("it contains a call"); }
       else if (auto* v = dynamic_cast<Expr::Var*>(e)) { if (seenN.insert(v->name).second) order.push_back(v->name); }
       else if (auto* a = dynamic_cast<Expr::Assign*>(e)) { if (auto* t = dynamic_cast<Expr::Var*>(Walk::strip(a->target.get()))) written.insert(t->name); }
       else if (auto* u = dynamic_cast<Expr::Unary*>(e)) { if (u->op == OP_INC || u->op == OP_DEC) if (auto* t = dynamic_cast<Expr::Var*>(Walk::strip(u->e.get()))) written.insert(t->name); }
       else if (auto* sx = dynamic_cast<Expr::Suffix*>(e)) { if (auto* t = dynamic_cast<Expr::Var*>(Walk::strip(sx->e.get()))) written.insert(t->name); }
     }, [&](Statement* st) {
-      if (dynamic_cast<Stmt::Label*>(st) || dynamic_cast<Stmt::Goto*>(st) || dynamic_cast<Stmt::Asm*>(st) || dynamic_cast<Stmt::Return*>(st)) ok = false;
+      if (dynamic_cast<Stmt::Label*>(st) || dynamic_cast<Stmt::Goto*>(st) || dynamic_cast<Stmt::Asm*>(st) || dynamic_cast<Stmt::Return*>(st)) {
+        ok = false;
+        stopFor(dynamic_cast<Stmt::Asm*>(st) ? "it contains asm" : dynamic_cast<Stmt::Return*>(st) ? "it contains a return" : "it contains a label or goto");
+      }
       if (auto* d = dynamic_cast<Decl::Var*>(st)) declared.insert(d->name);
     });
-    if (!ok) return nullptr;
+    if (!ok && !Report::on()) return nullptr;
     std::vector<std::pair<std::string, Symbol*>> cands;
     for (auto& nm : order) {
       Symbol* sy = lookup(nm);
-      if (!sy || sy->kind != Symbol::GLOBAL || !sy->type || sy->isVolatile || sy->isConst || sy->isExtern || sy->hasAddr || !sy->reg.empty() || sy->var == nullptr) continue;
+      if (!sy || sy->kind != Symbol::GLOBAL || !sy->type || sy->var == nullptr) continue;
       Type* t = sy->type;
-      if (!t->isScalar() || t->isFloat() || t->isVolatile || t->isConst || t->width() > 2 || t->width() < 1) continue;
-      if (declared.count(nm) || promoAddr.count(nm) || promoIsr.count(nm) || promoAsm.find(nm) != std::string::npos) continue;
+      const char* why = nullptr;                                               // the first reason a global cannot be kept in a local while the loop runs
+      if (sy->isVolatile || t->isVolatile) why = "volatile: every access has to happen";
+      else if (sy->isConst || t->isConst) why = "const";
+      else if (sy->isExtern) why = "extern: defined outside this program";
+      else if (sy->hasAddr) why = "fixed address (__at)";
+      else if (!sy->reg.empty()) why = "already lives in a register (#pragma reg)";
+      else if (!t->isScalar()) continue;                                       // an array or struct: never a candidate, not worth a line
+      else if (t->isFloat() || t->width() > 2 || t->width() < 1) why = "floats are not promoted (a float does not fit a register pair)";
+      else if (declared.count(nm)) continue;
+      else if (promoAddr.count(nm)) why = "its address is taken (&) somewhere in the program";
+      else if (promoIsr.count(nm)) why = "an interrupt handler (or what it calls) uses it";
+      else if (promoAsm.find(nm) != std::string::npos) why = "asm text names it";
+      if (why) { if (ok) rep("promote", "SKIPPED", nm, why, loop->tok); continue; }
       cands.push_back({nm, sy});
     }
+    if (!ok) {
+      if (!cands.empty()) { std::string names; for (auto& c : cands) names += (names.empty() ? "" : ", ") + c.first; rep("promote", "SKIPPED", names, "loop not eligible: " + stop, loop->tok); }
+      return nullptr;
+    }
     if (cands.empty()) return nullptr;
-    if (!specAllowed()) return nullptr;                                          // the profitability check (Compile) decided against it for this loop
+    int specIdx = -1;
+    if (!specAllowed(&specIdx)) return nullptr;                                  // the profitability check (Compile) decided against it for this loop
+    if (Report::on()) {
+      std::string names;
+      for (auto& c : cands) names += (names.empty() ? "" : ", ") + c.first + (written.count(c.first) ? " (written back)" : "");
+      rep("promote", "CONSIDERED", names, "", loop->tok, specIdx);
+    }
     auto blk = std::make_shared<Stmt::Block>();
     blk->tok = loop->tok;
     std::map<std::string, std::string> rename;
@@ -932,6 +987,7 @@ private:
       if (auto* v = dynamic_cast<Expr::Var*>(e)) { auto it = rename.find(v->name); if (it != rename.end()) v->name = it->second; }
     }, nullptr);
     blk->body.push_back(s);
+    promoLoop = loop;
     for (auto& c : cands) {
       if (!written.count(c.first)) continue;
       auto tv = std::make_shared<Expr::Var>(rename[c.first]); tv->tok = loop->tok;
@@ -982,7 +1038,8 @@ private:
       return true;
     };
     Type* de = nullptr;
-    if (!baseOk(dv, de) || de->isConst || !(de->isInt() || de->isPtr())) return nullptr;
+    const std::string sub = dv->name + "[" + i + "] = ...";
+    if (!baseOk(dv, de) || de->isConst || !(de->isInt() || de->isPtr())) { rep("block", "SKIPPED", sub, "the destination '" + dv->name + "' is not a plain array or an unchanged local pointer of integers / pointers (volatile, register, const, global pointer, address taken)", f->tok); return nullptr; }
     const uint32_t w = de->size();
     // how many elements
     expr_t count;
@@ -992,11 +1049,14 @@ private:
       if (nl->kind != Expr::Literal::NUM) return nullptr;
       const int64_t maxv = iv->type->isSigned() ? (iv->type->width() == 1 ? 127 : 32767) : (iv->type->width() == 1 ? 255 : 65535);
       cnt = (int64_t)nl->value - c0->value;
-      if (nl->value > maxv || cnt < 2 || cnt * w > 65535) return nullptr;
+      if (nl->value > maxv || cnt < 2 || cnt * w > 65535) { rep("block", "SKIPPED", sub, nl->value > maxv ? "the bound does not fit the counter's type" : cnt < 2 ? "fewer than 2 elements: a plain store is cheaper than setting up a block operation" : "more than 64 K bytes", f->tok); return nullptr; }
     } else if (auto* nv = dynamic_cast<Expr::Var*>(Walk::strip(cmp->r.get()))) {
       Symbol* sy = lookup(nv->name);
       if (c0->value != 0 || !sy || (sy->kind != Symbol::LOCAL && sy->kind != Symbol::PARAM) || sy->isVolatile || !sy->reg.empty() || !sy->type || !sy->type->isInt() || sy->type->isSigned() ||
-          sy->type->width() != iv->type->width() || sy->type->isVolatile || addressTaken(nv->name) || nv->name == i || nv->name == dv->name) return nullptr;
+          sy->type->width() != iv->type->width() || sy->type->isVolatile || addressTaken(nv->name) || nv->name == i || nv->name == dv->name) {
+        rep("block", "SKIPPED", sub, "the count '" + nv->name + "' is not an unsigned local of the counter's size starting from 0 (or something else changes it)", f->tok);
+        return nullptr;
+      }
       nName = nv->name;
     } else return nullptr;
     // copy or fill
@@ -1020,10 +1080,16 @@ private:
     std::vector<stmt_t> out;
     if (copy) {
       Type* se = nullptr;
-      if (!baseOk(sv, se) || !(se->isInt() || se->isPtr()) || se->size() != w || sv->name == dv->name) return nullptr;
+      if (!baseOk(sv, se) || !(se->isInt() || se->isPtr()) || se->size() != w || sv->name == dv->name) {
+        rep("block", "SKIPPED", sub, "the source '" + sv->name + "' is not a plain array or an unchanged local pointer with the same element size (or it is the destination)", f->tok);
+        return nullptr;
+      }
       callStmt("zz_memcpy", {bytePtr(dv->name), bytePtr(sv->name), byteCount()}, f->tok, out);
     } else {
-      if (w != 1 || level < 2 || !de->isInt() || (cnt >= 0 && cnt < 16)) return nullptr;
+      if (w != 1 || level < 2 || !de->isInt() || (cnt >= 0 && cnt < 16)) {
+        rep("block", "SKIPPED", sub, w != 1 ? "a fill is only done for byte elements" : level < 2 ? "a fill needs -O2" : !de->isInt() ? "not an integer array" : "fewer than 16 bytes: a block fill does not pay below that", f->tok);
+        return nullptr;
+      }
       // the value: constants and plain variables other than the counter and the array, no side effects, nothing volatile
       bool inv = true;
       Walk::expr(valueE, [&](Expression* e) {
@@ -1036,10 +1102,12 @@ private:
         }
         if (auto* l = dynamic_cast<Expr::Literal*>(e)) if (l->kind != Expr::Literal::NUM && l->kind != Expr::Literal::CHR) inv = false;
       });
-      if (!inv) return nullptr;
+      if (!inv) { rep("block", "SKIPPED", sub, "the stored value is not loop invariant (it uses the counter, the array, a volatile, a call or something else that changes)", f->tok); return nullptr; }
       auto val = std::make_shared<Expr::Cast>(de, valueE); val->tok = f->tok;
       callStmt("zz_memset", {bytePtr(dv->name), val, byteCount()}, f->tok, out);
     }
+    rep("block", "APPLIED", dv->name + "[" + i + "] = " + (copy ? sv->name + "[" + i + "]" : "value") + ", " + (cnt >= 0 ? std::to_string(cnt) : nName) + " elements",
+        copy ? "the loop is a forward byte copy: one LDIR (overlap behaves as the loop did)" : "the loop is a fill with a loop invariant byte: LD (HL),A + LDIR", f->tok);
     if (cnt >= 0) { auto blk = std::make_shared<Stmt::Block>(); blk->tok = f->tok; blk->body = out; return blk; }
     auto iff = std::make_shared<Stmt::If>();                                       // if (n) block operation
     iff->tok = f->tok; iff->cond = mkVar(nName); iff->then = out[0];
@@ -1085,7 +1153,8 @@ private:
     auto* cn = dynamic_cast<Expr::Literal*>(Walk::strip(c->r.get()));
     if (!c0 || c0->kind != Expr::Literal::NUM || !cn || cn->kind != Expr::Literal::NUM || !isI(c->l.get())) return;
     const int64_t maxv = iv->type->isSigned() ? 32767 : 65535;
-    if (c0->value < 0 || cn->value < c0->value || cn->value > maxv) return;
+    const std::string eqSub = i + " < " + std::to_string(cn->value);
+    if (c0->value < 0 || cn->value < c0->value || cn->value > maxv) { rep("eqloop", "SKIPPED", eqSub, "the counter starts below 0 or above the bound, or the bound does not fit the type: `!=` could miss it", f->tok); return; }
     bool stepOk = false;
     if (auto* sx = dynamic_cast<Expr::Suffix*>(Walk::strip(f->step.get()))) stepOk = sx->op == OP_INC && isI(sx->e.get());
     else if (auto* ux = dynamic_cast<Expr::Unary*>(Walk::strip(f->step.get()))) stepOk = ux->op == OP_INC && isI(ux->e.get());
@@ -1093,7 +1162,7 @@ private:
       auto* one = dynamic_cast<Expr::Literal*>(Walk::strip(ax->value.get()));
       stepOk = ax->op == ASSIGN_PLUS && isI(ax->target.get()) && one && one->kind == Expr::Literal::NUM && one->value == 1;
     }
-    if (!stepOk || addressTaken(i)) return;
+    if (!stepOk || addressTaken(i)) { rep("eqloop", "SKIPPED", eqSub, !stepOk ? "the step is not `i++` / `i += 1`" : "the address of the counter is taken", f->tok); return; }
     bool ok = true;
     Walk::stmt(f->body, [&](Expression* e) {
       if (auto* a = dynamic_cast<Expr::Assign*>(e)) { if (isI(a->target.get())) ok = false; }
@@ -1103,7 +1172,8 @@ private:
       if (dynamic_cast<Stmt::Label*>(st) || dynamic_cast<Stmt::Goto*>(st) || dynamic_cast<Stmt::Asm*>(st)) ok = false;
       if (auto* d = dynamic_cast<Decl::Var*>(st)) if (d->name == i) ok = false;                  // (a shadowing declaration: another variable)
     });
-    if (!ok) return;
+    if (!ok) { rep("eqloop", "SKIPPED", eqSub, "the body changes the counter, takes its address, or has a label / goto / asm", f->tok); return; }
+    rep("eqloop", "APPLIED", eqSub + "  ->  " + i + " != " + std::to_string(cn->value), "the counter takes every value up to the bound, so `!=` ends the loop at the same moment; a 16 bit `!=` against a constant is cheaper than `<`", f->tok);
     c->op = OP_NOT_EQUAL;
   }
 
@@ -1160,11 +1230,19 @@ private:
       if (dynamic_cast<Stmt::Label*>(st) || dynamic_cast<Stmt::Goto*>(st) || dynamic_cast<Stmt::Asm*>(st)) ok = false;
       if (auto* d = dynamic_cast<Decl::Var*>(st)) declared.insert(d->name);
     });
+    if (order.empty()) return;                                                 // no A[i] in the body: nothing to walk (not reported)
+    if (Report::on()) {
+      std::string all;
+      for (auto& x : order) all += (all.empty() ? "" : ", ") + x;
+      if (!ok) rep("walk", "SKIPPED", all + "[" + i + "]", "the body contains a label, goto or asm", f->tok);
+      else if (touched.count(i) || declared.count(i)) rep("walk", "SKIPPED", all + "[" + i + "]", "the body changes or redeclares the counter '" + i + "'", f->tok);
+      else if (order.size() != 1) rep("walk", "SKIPPED", all + "[" + i + "]", std::to_string(order.size()) + " arrays are indexed by the counter: a pointer each would not fit in the register pairs", f->tok);
+    }
     if (!ok || order.size() != 1 || touched.count(i) || declared.count(i)) return;
     // Only where the pointer can have a register pair to itself. BC / DE are all there is (HL and A carry the expression), so a body that
     // works with 16 bit values (they go through DE), a second array (another pointer) or a 16 bit counter leaves it in the frame, and there
     // an `LD L,(IX+d) ; LD H,(IX+d+1)` pair per use is slower than the index calculation it replaces. A call counts as such a body: it destroys them.
-    if (it->width() > 1) return;
+    if (it->width() > 1) { rep("walk", "SKIPPED", order[0] + "[" + i + "]", "16 bit counter: the walking pointer would live in the frame, where each use costs more than the index calculation it replaces", f->tok); return; }
     {
       bool wide = false;
       Walk::stmt(f->body, [&](Expression* e) {
@@ -1179,7 +1257,7 @@ private:
           if (t && (t->isPtr() || (t->isScalar() && t->width() > 1))) wide = true;
         }
       }, nullptr);
-      if (wide) return;
+      if (wide) { rep("walk", "SKIPPED", order[0] + "[" + i + "]", "the body has a call, a 16 bit value or another pointer: BC / DE are needed for it and the walking pointer would live in the frame", f->tok); return; }
     }
 
     // each base: an array, or a local pointer nothing else can change
@@ -1193,9 +1271,11 @@ private:
       if (t->isArray() && sy->kind == Symbol::FUNC) continue;
       bases.push_back(a);
     }
-    if (bases.empty()) return;
-    if (!specAllowed()) return;                                                // the profitability check (Compile) decided against it for this loop
+    if (bases.empty()) { rep("walk", "SKIPPED", order[0] + "[" + i + "]", "'" + order[0] + "' is not a plain array or an unchanged local pointer (volatile, register variable, __at, changed in the loop, global pointer, or its address is taken)", f->tok); return; }
+    int specIdx = -1;
+    if (!specAllowed(&specIdx)) return;                                                // the profitability check (Compile) decided against it for this loop
 
+    if (Report::on()) rep("walk", "CONSIDERED", order[0] + "[" + i + "] -> pointer, counter " + i + " from " + std::to_string(lo) + (c->op == OP_LESS ? " to <" : " to <=") + std::to_string(N), "", f->tok, specIdx);
     std::vector<stmt_t> decls;
     expr_t step = f->step;
     for (auto& a : bases) {

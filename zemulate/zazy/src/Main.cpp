@@ -26,6 +26,14 @@ static void usage() {
     "  --hand-math        call @MUL16x8 / @DIV8 / @DIV16x8 of Math.z80 where they are exact (the built in routines are faster)\n"
     "  --map FILE         write a memory report: size of every function (code, frame, stack), the linked runtime routines,\n"
     "                     the address / size of every global, strings, totals ('-' prints it)\n"
+    "  --opt-report FILE  explain the optimiser's decisions (what was considered, applied, rejected, skipped, and why, with the cost model's\n"
+    "                     estimates; '-' = stderr). Off by default, the assembly is the same with it on\n"
+    "  --time-report FILE  where the compile time goes (preprocess, parse, semantic, codegen, each optimiser pass, the cost model, the\n"
+    "                     profitability builds); FILE - = stderr. Wall clock, inclusive; the output asm does not change\n"
+    "  --opt-report-fn F  only the function F (repeatable)\n"
+    "  --opt-report-only C[,C...]  only these parts: inline promote walk block eqloop switch arith clone passes builds\n"
+    "  --spec all|none|F=MASK[,F=MASK]  force the speculative -O3 transformations (global promotion, walking pointers) instead of comparing\n"
+    "                     builds: all, none, or per function a bit mask (bit i = its i-th transformation). For measuring, not for normal use\n"
     "  --no-stdlib        do not read zazy.zh (bindings of the hand written routines)\n"
     "  --lib DIR          folder of zazy.zh (default: $ZAZY_LIB, <exe>/lib, <exe>/../lib, ./lib). When given, the INCLUDEs of\n"
     "                     DIR/MATH.z80 (and DIR/INIT.z80, DIR/Math.z80 if they exist) are written relative to the output file,\n"
@@ -55,7 +63,7 @@ static std::string findLib(const char* argv0, const std::string& given) {
 int main(int argc, char** argv) {
   CompileOptions o;
   std::string input, output, libDir;
-  std::string mapPath, mapText;
+  std::string mapPath, mapText, reportPath, reportText, timePath;
   bool repl = false, lib = true, dataBaseGiven = false, setInit = false, setMath = false, setFloat = false;
 
   for (int i = 1; i < argc; i++) {
@@ -77,6 +85,14 @@ int main(int argc, char** argv) {
     else if (a == "--map") { mapPath = need("--map"); o.cg.map = &mapText; }
     else if (a == "-O0" || a == "-O1" || a == "-O2" || a == "-O3") o.cg.optLevel = a[2] - '0';
     else if (a == "-O") o.cg.optLevel = 1;
+    else if (a == "--opt-report") { reportPath = need("--opt-report"); o.report = true; o.reportOut = &reportText; }
+    else if (a == "--spec") o.specMode = need("--spec");
+    else if (a == "--time-report") { timePath = need("--time-report"); Timing::st().enabled = true; }
+    else if (a == "--opt-report-fn") o.reportFilter.fns.push_back(need("--opt-report-fn"));
+    else if (a == "--opt-report-only") {
+      std::string l = need("--opt-report-only");
+      for (size_t q = 0; q <= l.size();) { size_t c = l.find(',', q); if (c == std::string::npos) c = l.size(); if (c > q) o.reportFilter.cats.push_back(l.substr(q, c - q)); q = c + 1; }
+    }
     else if (a == "--no-stdlib") lib = false;
     else if (a == "--lib") libDir = need("--lib");
     else if (a == "--tokens") o.dumpTokens = true;
@@ -134,6 +150,19 @@ int main(int argc, char** argv) {
     std::ofstream f(output);
     if (!f) { fprintf(stderr, "zazy: cannot write %s\n", output.c_str()); return 1; }
     f << asmText;
+  }
+  if (!timePath.empty()) {
+    const std::string t = Timing::format("compile");
+    if (timePath == "-") fprintf(stderr, "%s", t.c_str());
+    else { std::ofstream r(timePath); if (!r) { fprintf(stderr, "zazy: cannot write %s\n", timePath.c_str()); return 1; } r << t; }
+  }
+  if (o.report) {
+    if (reportPath == "-") fprintf(stderr, "%s", reportText.c_str());
+    else {
+      std::ofstream r(reportPath);
+      if (!r) { fprintf(stderr, "zazy: cannot write %s\n", reportPath.c_str()); return 1; }
+      r << reportText;
+    }
   }
   if (!mapPath.empty()) {
     if (mapPath == "-") printf("%s", mapText.c_str());

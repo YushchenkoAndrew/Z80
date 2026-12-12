@@ -31,6 +31,15 @@ public:
     return "line " + std::to_string(line) + ":" + std::to_string(col);
   }
 
+  /** "file.zz:12" (the file's name without its folder) for a line of the preprocessed text, "" when unknown: the --opt-report location */
+  static std::string at(int32_t line) {
+    const auto& o = origins();
+    if (line < 1 || line > (int32_t)o.size()) return "";
+    const std::string& f = o[line - 1].file;
+    const size_t k = f.find_last_of("/\\");
+    return (k == std::string::npos ? f : f.substr(k + 1)) + ":" + std::to_string(o[line - 1].line);
+  }
+
   static void error(int32_t line, int32_t col, const std::string& msg) {
     messages().push_back(where(line, col) + ": error: " + msg);
     errorCount()++;

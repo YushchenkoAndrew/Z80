@@ -1,5 +1,7 @@
 #pragma once
 #include "../Utils/Utils.h"
+#include "../Utils/Report.h"
+#include "../Utils/Timing.h"
 
 namespace Zazy {
 
@@ -46,10 +48,10 @@ inline int size(const std::string& op, const std::string& a, const std::string& 
   if (o == "RST") return 1;
   if (o == "DB") { int n = 1; for (char ch : a) if (ch == ',') n++; return n; }
   if (o == "DW") { int n = 1; for (char ch : a) if (ch == ',') n++; return 2 * n; }        // a table of addresses (switch)          // a list of bytes (the undocumented IYH / IYL opcodes)
-  if (o == "EX") return (a == "DE" || a == "(SP)" || a == "AF") && !isIdx(b) ? 1 : -1;
+  if (o == "EX") return (a == "DE" || a == "AF") ? 1 : (a == "(SP)" && b == "HL") ? 1 : (a == "(SP)" && (b == "IX" || b == "IY")) ? 2 : -1;
   if (o == "PUSH" || o == "POP") return (a == "IX" || a == "IY") ? 2 : 1;
   if (o == "CALL") return 3;
-  if (o == "JP") return (a == "(HL)" && b.empty()) ? 1 : 3;
+  if (o == "JP") return (a == "(HL)" && b.empty()) ? 1 : ((a == "(IX)" || a == "(IY)") && b.empty()) ? 2 : 3;
   if (o == "IN" || o == "OUT") return (a == "(C)" || b == "(C)") ? 2 : 2;
   if (o == "RL" || o == "RR" || o == "RLC" || o == "RRC" || o == "SLA" || o == "SRA" || o == "SRL" || o == "SLL")
     return isIdx(a) ? 4 : 2;
